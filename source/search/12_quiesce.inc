@@ -578,6 +578,45 @@ __attribute__((always_inline)) static inline bool qs_worth(ThreadData &td, const
   return see_holds(td, m, -by_exp4(w.ex, QsSee0, QsSee1, QsSee2, QsSee3) - ease);
 }
 
+// QsPasserPush (04/10, removed 11/10, back OFF for the retry of 26/11/2026; our idea): in an endgame the push of a pawn
+// to the seventh rank (a threat to promote at once) is searched in quiescence as a tactical move, once per node, after
+// the queue. A pawn that reaches the seventh is passed by construction: only the eighth rank is ahead of it. 0 when
+// there is none or too much material is left (QsPushNpm, in the search's piece values). First the mask (almost always
+// empty outside endgames), then the material.
+static int qs_passer_push(const ThreadData &td) {
+  const int us = td.side, pc = us == white ? P : p;
+  // a8 = 0: White's sixth rank is row 2 (squares 16-23), Black's row 5 (squares 40-47).
+  const U64 on6 = td.bitboards[pc] & (us == white ? 0x0000000000FF0000ULL : 0x0000FF0000000000ULL);
+  // Free square ahead: for White 8 squares up (lower index), for Black down.
+  const U64 free_ahead = us == white ? on6 & ~(td.occupancies[both] << 8) : on6 & ~(td.occupancies[both] >> 8);
+  if (!free_ahead)
+    return 0;
+  const int npm = SeeValN * count_bits(td.bitboards[N] | td.bitboards[n]) +
+                  SeeValB * count_bits(td.bitboards[B] | td.bitboards[b]) +
+                  SeeValR * count_bits(td.bitboards[R] | td.bitboards[r]) +
+                  SeeValQ * count_bits(td.bitboards[Q] | td.bitboards[q]);
+  if (npm > QsPushNpm)
+    return 0;
+  const int from = get_ls1b_index(free_ahead);
+  const int to = us == white ? from - 8 : from + 8;   // a variable: encode_move is a macro
+  return encode_move(from, to, pc, 0, 0, 0, 0, 0);
+}
+// The gate of the push, as qs_worth for a plain capture: the gain is the promotion threat (queen minus pawn).
+static inline bool qs_push_worth(ThreadData &td, const QsWalk &w, int m, bool gives, int seen, int alpha, int &best) {
+  if (val_lost(best))
+    return true;
+  if (!gives && move_to(m) != w.prev_to && !val_lost(w.fut_base)) {
+    if (seen > QsGate)
+      return false;
+    const int fut = w.fut_base + SeeValQ - SeeValP;
+    if (fut <= alpha) {
+      best = std::max(best, fut);
+      return false;
+    }
+  }
+  return see_holds(td, m, -QsPushSee);
+}
+
 // QCHK (AnQsChecks, analysis mode, 09/10/2026, our idea): at the first quiescence ply called by the main search, quiet
 // moves that give check with SEE >= 0 are tried after the tactical ones; the child (in check) is a normal quiescence.
 // QCHK = false is the plain quiescence.
@@ -678,12 +717,23 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
   MoveSafety safety;
   safety.ready = false;
   int best_move = 0, seen = 0, m;
-  while ((m = queue_next(q)) != 0) {
-    const bool gen_legal = queue_move_legal(q, m);
+  // QsPasserPush (retry 26/11/2026, OFF): the push comes after the queue, once; when it is already the hash move the
+  // queue has handed it out first. Off, qs_push is 0 and the loop is the usual one.
+  const int qs_push = QsPasserPush && !in_check ? qs_passer_push(td) : 0;
+  bool push_left = qs_push != 0 && qs_push != q.hash_move;
+  for (;;) {
+    bool extra = false;   // the push handed out here, not by the queue (its legality is not known)
+    if ((m = queue_next(q)) == 0) {
+      if (!push_left)
+        break;
+      push_left = false, m = qs_push, extra = true;
+    }
+    const bool push = qs_push && m == qs_push;   // also when the queue handed it out as the hash move
+    const bool gen_legal = !extra && queue_move_legal(q, m);
     if (!gen_legal && !legal_before(td, safety, m))
       continue;
     const bool gives = checks_before(td, safety, m);
-    if (!qs_worth(td, w, m, gives, ++seen, alpha, best))
+    if (push ? !qs_push_worth(td, w, m, gives, ++seen, alpha, best) : !qs_worth(td, w, m, gives, ++seen, alpha, best))
       continue;
 
     UndoInfo u;

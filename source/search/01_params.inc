@@ -1820,6 +1820,11 @@
   /*  levers of the 8.0 line (removed 11/10/2026, git 3717994), rewritten on the current search:                    */ \
   P(RepRootTwofold, 0, 0, 1)             /* a return to the root position inside the tree is a draw, like a repetition in the tree */ \
   P(ExclClean, 0, 0, 3)                  /* singular-test node, bits: 1 no eval-change history lesson, 2 no razoring, RFP, probes */ \
+  P(QsPasserPush, 0, 0, 1)               /* quiescence: the push of a passed pawn to the seventh is tactical (endgames) */ \
+  P(QsPushNpm, 5133, 0, 12000)           /*   only with at most this non-pawn material (search piece values)  */ \
+  P(QsPushSee, 74, 0, 600)               /*   and SEE >= -this                                                */ \
+  P(NullThreatExt, 0, 0, 4000)           /* null move failing by more than this below beta: one ply more (threat extension) */ \
+  P(TransitionExt, 0, 0, 1)              /* a capture that leaves the opponent only king and pawns: one ply more */ \
   P(ContemptAhead, 0, 0, 200)            /* draw worth -this for the root side when the last move closed ahead (lists) */ \
   P(ContemptAheadFrom, 100, 0, 1000)     /*   from this root score                                            */ \
   /* -- 09/11/2026 evening, ideas of ours, OFF; each measured before any SPRT (docs: A8) --                          */ \

@@ -601,6 +601,15 @@ static bool king_in_danger(ThreadData &td, int s) {
   return false;
 }
 
+// TransitionExt (retry 26/11/2026): does the capture leave the opponent with only king and pawns?
+static inline bool leaves_pawns_only(const ThreadData &td, int m) {
+  if (!get_move_capture(m) || get_move_enpassant(m))
+    return false;
+  const int them = td.side ^ 1, eoff = them == white ? 0 : 6;
+  const U64 their_pieces = td.occupancies[them] & ~td.bitboards[P + eoff] & ~td.bitboards[K + eoff];
+  return their_pieces == (1ULL << move_to(m));
+}
+
 // AnGold (others' idea, our code): the null move is skipped when the tactical "heat"
 // reaches 4. The root part (king in danger or possible sacrifice +10, clearly winning position +2,
 // attack +2, advanced pawn +2, more than 30 legal moves +1) is in td.gd_heat; here are added the non-pawn
@@ -1181,8 +1190,15 @@ static TRIUMV_SEARCH_CC int null_probe(ThreadData &td, NodeFrame *f, NodeState &
   f[1].in_check = false;
   const int nv = -explore<AN>(td, f + 1, -bar, -bar + 1, n.depth - r, false, false);
   step_out_null(td, nu);
-  if (nv < bar || val_won(nv))
+  if (nv < bar || val_won(nv)) {
+    // NullThreatExt (28/09, rewritten 12/10, removed 13/10, back OFF for the retry of 26/11/2026; our idea, a threat
+    // extension): the static evaluation was enough to try the null move, but passing collapses by more than
+    // NullThreatExt (nv is an upper bound, fail-soft). There is a threat the reductions may see late: the node is
+    // searched one ply deeper, once per node and only below twice the root depth.
+    if (NullThreatExt && nv < n.beta - NullThreatExt && !val_decided(nv) && td.ply < 2 * td.root_depth)
+      n.depth++;
     return NO_VALUE;
+  }
   if (nv >= n.beta && (td.nmp_min_ply || n.depth < e_nmp_verify_depth(td))) {
     PL_RULE(3);
     f->null_cuts += f->null_cuts < 255;
@@ -2367,6 +2383,10 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
     const bool sing_skipped = ext == SING_SKIPPED;
     if (sing_skipped)
       ext = 0;
+    // TransitionExt (04/10, removed 13/10, back OFF for the retry of 26/11/2026; our idea): the capture that leaves the
+    // opponent with only king and pawns is extended by one ply.
+    if (TransitionExt && ext == 0 && tact && n.depth >= 4 && leaves_pawns_only(td, m))
+      ext = 1;
     // LDSE (ours, 05/10/2026, after a known idea): at low depth, where the singular search is not
     // tried, the hash move with a lower or exact bound is extended by one ply if the static evaluation is below
     // alpha by LdseMargin. The hash says that move held a value, the eval says the position is bad:
