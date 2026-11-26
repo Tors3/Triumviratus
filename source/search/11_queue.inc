@@ -79,6 +79,9 @@ struct MoveQueue {
   int           depth;
   int           cut_threshold;   // QK_CUTS: SEE threshold
   bool          quiets_off;      // move-count pruning: no more quiet moves
+#ifndef TRIUMV_RELEASE
+  bool          count_keep;      // LmpChecks (retry 26/11/2026): past the count some quiet checks still come out
+#endif
 #ifdef TRIUMV_PRUNELOG
   bool          pl_count_off;    // data build: move-count pruning applied move by move in skip_move (prunelog.h)
 #endif
@@ -498,6 +501,9 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
   q.kind = kind;
   q.depth = depth;
   q.quiets_off = false;
+#ifndef TRIUMV_RELEASE
+  q.count_keep = kind == QK_MAIN && LmpChecks;
+#endif
 #ifdef TRIUMV_PRUNELOG
   q.pl_count_off = false;
 #endif
@@ -1305,6 +1311,23 @@ static inline void queue_prefetch(const MoveQueue &q, int m) {
     td_prefetch_child(*q.td, td_child_key_guess(*q.td, m));
 }
 
+// LmpChecks (R19, removed 04/11, back OFF for the retry of 26/11/2026): once the move count has stopped the quiet
+// moves, a quiet move still comes out when it gives a direct check and loses no material. The check squares are those
+// of the ordering (q.checks, ready once fill_quiets has run). Dev builds only: the release, where the lever is a
+// constant 0, keeps the quiet loops exactly as they were (Q_KEEP is false there).
+#ifdef TRIUMV_RELEASE
+#define Q_KEEP(q) false
+static inline bool queue_keeps_after_count(const MoveQueue &, const ScoredMove &) { return false; }
+#else
+#define Q_KEEP(q) (q).count_keep
+static inline bool queue_keeps_after_count(const MoveQueue &q, const ScoredMove &sm) {
+  if (!q.checks || !q.checks->ready)
+    return false;
+  const int m = sm.move, kind = kPieceKind[move_piece(m)];
+  return (q.checks->chk[kind] >> move_to(m) & 1) && see_holds(*q.td, m, 0);
+}
+#endif
+
 // Next pseudo-legal move, 0 when the queue is empty. The hash move is handed out once.
 // (25/11/2026, speed, same moves) queue_next (below) runs ~2.1 times per node, and out of line it paid eight saved
 // registers and the setup of its constants at every call, also when it only handed out the next move of a range that
@@ -1349,26 +1372,29 @@ __attribute__((noinline)) static int queue_next_full(MoveQueue &q) {
       break;
 
     case QS_QUIET_FILL:
-      if (!q.quiets_off)
+      if (!q.quiets_off || Q_KEEP(q))   // LmpChecks: the kept moves are among the quiet ones
         fill_quiets(q);
       q.step = QS_QUIET_HIGH;
       break;
 
     // Past the move count (quiets_off) the quiet stages stop (LmpKeepScore, which kept some quiet moves past the count,
-    // closed negative and removed 04/11/2026).
+    // closed negative and removed 04/11/2026), or with LmpChecks hand out only the moves queue_keeps_after_count lets
+    // through. Without it (and always in the release) the loops end exactly where they did.
     case QS_QUIET_HIGH:
       if (q.quiet_split >= 0) {   // the good moves are the prefix [n_tact, quiet_split)
-        while (!q.quiets_off && q.cur < q.quiet_split) {
+        while ((!q.quiets_off || Q_KEEP(q)) && q.cur < q.quiet_split) {
           const ScoredMove sm = q.list[q.cur++];
+          if (q.quiets_off && !queue_keeps_after_count(q, sm))
+            continue;
           if (q.cur < q.n_all)
             queue_prefetch(q, q.list[q.cur].move);
           q.rank_ok = true, q.last_score = sm.score;
           return sm.move;
         }
       } else
-        while (!q.quiets_off && q.cur < q.n_all) {
+        while ((!q.quiets_off || Q_KEEP(q)) && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
-          if (sm.score > q.good_quiet) {
+          if (sm.score > q.good_quiet && (!q.quiets_off || queue_keeps_after_count(q, sm))) {
             q.rank_ok = true, q.last_score = sm.score;
             return sm.move;
           }
@@ -1389,17 +1415,19 @@ __attribute__((noinline)) static int queue_next_full(MoveQueue &q) {
 
     case QS_QUIET_LOW:
       if (q.quiet_split >= 0) {   // the bad moves are the rest [quiet_split, n_all), already in order
-        while (!q.quiets_off && q.cur < q.n_all) {
+        while ((!q.quiets_off || Q_KEEP(q)) && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
+          if (q.quiets_off && !queue_keeps_after_count(q, sm))
+            continue;
           if (q.cur < q.n_all)
             queue_prefetch(q, q.list[q.cur].move);
           q.rank_ok = true, q.last_score = sm.score;
           return sm.move;
         }
       } else
-        while (!q.quiets_off && q.cur < q.n_all) {
+        while ((!q.quiets_off || Q_KEEP(q)) && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
-          if (sm.score <= q.good_quiet) {
+          if (sm.score <= q.good_quiet && (!q.quiets_off || queue_keeps_after_count(q, sm))) {
             q.rank_ok = true, q.last_score = sm.score;
             return sm.move;
           }

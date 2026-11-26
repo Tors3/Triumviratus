@@ -1816,6 +1816,7 @@
   P(BnfpQuiet, 0, 0, 1024)               /* bad quiets after the losing captures stop when eval + this per ply <= alpha */ \
   P(NmpHashBound, 0, 0, 1)               /* null move searched against a deep enough hash lower bound below beta */ \
   P(LmrChain, 0, 0, 512)                 /* less reduction per ply of a chain of first moves above, up to 16  */ \
+  P(LmpChecks, 0, 0, 1)                  /* past the move count, quiet direct checks with SEE >= 0 still searched (dev only) */ \
   P(ContemptAhead, 0, 0, 200)            /* draw worth -this for the root side when the last move closed ahead (lists) */ \
   P(ContemptAheadFrom, 100, 0, 1000)     /*   from this root score                                            */ \
   /* -- 09/11/2026 evening, ideas of ours, OFF; each measured before any SPRT (docs: A8) --                          */ \
