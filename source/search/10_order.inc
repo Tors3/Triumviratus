@@ -272,7 +272,9 @@ __attribute__((noinline)) static bool td_upcoming_repetition_slow(ThreadData &td
     const int a = mv & 63, b = (mv >> 6) & 63;
     if (between_tbl[a][b] & td.occupancies[both])
       continue;   // path blocked
-    if (td.ply > back)
+    // RepRootTwofold (10/10, removed 11/10, back OFF for the retry of 26/11/2026): with the lever the cycle that goes
+    // back to the root position (back == ply) counts like those inside the tree, the same rule as repeated_draw.
+    if (td.ply > back - RepRootTwofold)
       return true;   // the whole cycle is inside the searched line
     // Reaching behind the root: only a move of the side to move, and only if the older position was already a
     // repetition in the game.
@@ -302,7 +304,9 @@ static bool repeated_draw(const ThreadData &td) {
   for (int i = 4; i <= end; i += 2) {
     if (td.repetition_table[td.repetition_index - (i - 1)] != td.hash_key)
       continue;
-    if (i < td.ply)
+    // RepRootTwofold (retry 26/11/2026, OFF): the previous occurrence is the root itself (i == ply) also counts as a
+    // draw; at 0 it must be after the root (i < ply), otherwise a third occurrence is needed.
+    if (i < td.ply + RepRootTwofold)
       return true;
     for (int j = i + 4; j <= end; j += 2)
       if (td.repetition_table[td.repetition_index - (j - 1)] == td.hash_key)

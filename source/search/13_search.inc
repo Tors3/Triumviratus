@@ -1011,7 +1011,13 @@ template <bool AN>
 static TRIUMV_SEARCH_CC int eval_gates(ThreadData &td, NodeFrame *f, NodeState &n) {
   int held = NO_VALUE;
   bool razor_on = false;
-  if (!(AN && n.crystal)) {
+  // ExclClean (10/10, removed 11/10, back OFF for the retry of 26/11/2026; bits): the node of the singular test is the
+  // position of the real node with the hash move excluded. Bit 1: the history lesson of the evaluation change was
+  // already given by the real node (here it would be given twice). Bit 2: razoring, reverse futility and the capture
+  // probe decide on the static evaluation of the whole position, excluded move included, and may call the move "not
+  // singular" thanks to that very move. 0 = the usual rules.
+  const bool excl_prune = (ExclClean & 2) && n.excluded;
+  if (!(AN && n.crystal) && !excl_prune) {
     const int razor = RazorMul * n.depth * n.depth + RazorLin * n.depth +
                       by_expert(n.expert, RazorExp0, RazorExp1, RazorExp2, RazorExp3) +
                       cell_off(C2C_RAZ, n) + (AN ? td.gd_razor : 0);
@@ -1021,7 +1027,8 @@ static TRIUMV_SEARCH_CC int eval_gates(ThreadData &td, NodeFrame *f, NodeState &
     // expected anyway, the ALL nodes.
     razor_on = held == NO_VALUE && !n.pv && (!RazorAllOnly || n.all) && n.eval < n.alpha - razor;
   }
-  on_eval_change(td, f, n);
+  if (!((ExclClean & 1) && n.excluded))   // ExclClean bit 1, above
+    on_eval_change(td, f, n);
   if (held != NO_VALUE)
     return held;
   if (razor_on) {
@@ -1291,6 +1298,8 @@ static TRIUMV_SEARCH_CC int prune_before_moves(ThreadData &td, NodeFrame *f, Nod
   if (!f->follow_pv && !n.all && n.depth >= IirDepth &&
       (!n.h.move || (IirShortTt && n.h.depth + IirShortTt < n.depth)))
     n.depth--;
+  if ((ExclClean & 2) && n.excluded)   // ExclClean bit 2 (eval_gates): no capture probe in the singular test
+    return NO_VALUE;
   return capture_probe<AN>(td, f, n);
 }
 
@@ -2904,7 +2913,8 @@ static TRIUMV_SEARCH_CC int explore(ThreadData &td, NodeFrame *f, int alpha, int
     if ((v = prune_before_moves<AN>(td, f, n)) != NO_VALUE) return v;
   }
 
-  if (!n.root && (v = hash_bound_cut(n)) != NO_VALUE)   // not at the root (AuditRootCuts, baked 26/11/2026)
+  // Not at the root (AuditRootCuts, baked 26/11/2026); ExclClean bit 2 (01_params.inc): not in the singular test.
+  if (!n.root && !((ExclClean & 2) && n.excluded) && (v = hash_bound_cut(n)) != NO_VALUE)
     return v;
 
   if ((v = move_loop<AN>(td, f, n)) != NO_VALUE)
