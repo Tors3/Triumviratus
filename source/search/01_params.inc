@@ -1766,7 +1766,8 @@
   /* TtAgeRefresh (28/11/2026, OFF, from the retry list): a probe hit on an entry of an older search gives it the     */ \
   /* current age, so the entries a search keeps reading are not evicted for age. Once an option (TTAgeRefresh, on):   */ \
   /* off against on -0.30 +- 5.62 / 3,440 at 20+0.2, Hash 256, with the 2-way table of September; never tried on the  */ \
-  /* 4-way table. It acts only on a full table, so it is tested with a small hash.                                    */ \
+  /* 4-way table. It acts only on a full table, so it is tested with a small hash. 28/11 at 10+0.1, Hash 8: stopped   */ \
+  /* at -16.17 +- 13.39 / ~1,000.                                                                                     */ \
   P(TtAgeRefresh, 0, 0, 1)                                                                                \
   /* ============================================================================================================ */ \
   /* R19 TECHNIQUES (03/11/2026, author: "le voglio tutte"; docs/audit_8.1/R19_TECNICHE_NUOVE_2026-10-29.md, test   */ \
@@ -1804,6 +1805,17 @@
   P(AspStable, 0, 0, 16)                 /* aspiration delta minus this per iteration with the same best move, up to 7 */ \
   P(IirShortTt, 0, 0, 16)                /* IIR also when the hash entry is shallower than the node by more than this */ \
   P(CorrAbsFut, 0, 0, 4096)              /* quiet futility margin grows by |correction| * this / 1024 */ \
+  /* -- RETRY 26/11/2026 (author: "reinserisci le leve... senza rallentare il motore"): levers removed on 04/11 after  */ \
+  /*  a test that was not clearly negative and still had a wide margin, back from the archive, all OFF (0 = the tree  */ \
+  /*  of before, bench unchanged; the release drops the code). Their old results: PIANO_9.0_RETE_FISSATA section 15. */ \
+  P(DrawSpread, 0, 0, 1)                 /* five draw values (nodes % 5 - 2) instead of two                   */ \
+  P(CorrBadCapt, 0, 0, 1)                /* corrections also learn when the best move is a capture that loses the exchange */ \
+  P(CaptWinGood, 0, 0, 1024)             /* a capture with SEE >= this (> 0) is a good capture whatever its history */ \
+  P(CorrAbsLmp, 0, 0, 4096)              /* move count grows by |correction| * this / 1048576 of itself       */ \
+  P(RfpNoThreat, 0, 0, 512)              /* reverse futility margin lower when no enemy pawn attacks our pieces */ \
+  P(BnfpQuiet, 0, 0, 1024)               /* bad quiets after the losing captures stop when eval + this per ply <= alpha */ \
+  P(NmpHashBound, 0, 0, 1)               /* null move searched against a deep enough hash lower bound below beta */ \
+  P(LmrChain, 0, 0, 512)                 /* less reduction per ply of a chain of first moves above, up to 16  */ \
   P(ContemptAhead, 0, 0, 200)            /* draw worth -this for the root side when the last move closed ahead (lists) */ \
   P(ContemptAheadFrom, 100, 0, 1000)     /*   from this root score                                            */ \
   /* -- 09/11/2026 evening, ideas of ours, OFF; each measured before any SPRT (docs: A8) --                          */ \

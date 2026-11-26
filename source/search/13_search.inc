@@ -539,10 +539,14 @@ static inline int red_final_v80(const ThreadData &td, const NodeFrame *f, const 
   //  LmrGives       a move that gives check is reduced less;
   //  SmpLmrNoise    with several threads, a small pseudo-random term per thread and node count, so the threads do not
   //                 search the same tree.
+  //  LmrChain       (removed 04/11, back OFF for the retry of 26/11/2026) the line reached this node through first moves
+  //                 only for `chain` plies: a prediction of the node's value, so less reduction.
   // Closed negative and removed on 04/11/2026 (archive _archivio/leve_negative_2026-11-04): SingGapRed, LmrCaptOfs,
-  // LmrChain, LmrSideLog and the D1 levers (LmrPiece0-5, the trajectory table).
+  // LmrSideLog and the D1 levers (LmrPiece0-5, the trajectory table).
   if (gives)
     r -= LmrGives;
+  if (LmrChain)
+    r -= LmrChain * f->chain;
   if (SmpLmrNoise && num_threads > 1)
     r += (int)((td.nodes + (U64)td.thread_id * 61) % (U64)(2 * SmpLmrNoise + 1)) - SmpLmrNoise;
   return r;
@@ -1045,9 +1049,22 @@ static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeS
   if (g_c2_node)   // C2 idea 1 (21/10/2026, agent A): the multiplier per Consilium Plebis expert. OFF by default; SPRT pending
     mult += c2_tab[C2T_RFP][n.c2e];
   const int lean = RfpImproving * n.improving + RfpOppWorse * n.opp_worse;   // the node's trend, per 1024 of mult
-  // R19 (off at 0): ImpSlopeRfp, the margin follows the continuous improvement (RfpNoThreat, closed negative, removed
-  // 04/11/2026).
-  const int r19 = ImpSlopeRfp * imp_adj(f) / 64;
+  // R19 (off at 0): ImpSlopeRfp, the margin follows the continuous improvement; RfpNoThreat (removed 04/11, back OFF
+  // for the retry of 26/11/2026), a lower margin when no enemy pawn attacks one of our pieces, a cheap sign that
+  // nothing of ours hangs.
+  int r19 = ImpSlopeRfp * imp_adj(f) / 64;
+  if (RfpNoThreat) {
+    const int us = td.side, off = us == white ? 0 : 6;
+    const U64 ours = td.occupancies[us] & ~td.bitboards[P + off] & ~td.bitboards[K + off];
+    const U64 their_pawns = td.bitboards[P + (off ^ 6)];
+    // a8 = 0: a black pawn on s attacks s+7 (file - 1) and s+9 (file + 1), a white one s-9 and s-7; the masks drop the
+    // squares a capture would wrap onto (file h after file - 1, file a after file + 1).
+    constexpr U64 file_a = 0x0101010101010101ULL, file_h = 0x8080808080808080ULL;
+    const U64 hit = us == white ? ((their_pawns << 7) & ~file_h) | ((their_pawns << 9) & ~file_a)
+                                : ((their_pawns >> 9) & ~file_h) | ((their_pawns >> 7) & ~file_a);
+    if (!(hit & ours))
+      r19 += RfpNoThreat;
+  }
   // Margin in our form (27/10/2026, docs/audit_8.1/R9): + RfpMarginBase, a constant that does not grow with depth, and
   // the correction read with its sign as well as its size: corr = signal / RfpCorrDiv adds |corr| (as before; integer
   // division truncates toward zero, so |s|/D = |s/D|) plus RfpCorrSign/1024 of corr (positive = less trust in an
@@ -1144,26 +1161,37 @@ static TRIUMV_SEARCH_CC int null_probe(ThreadData &td, NodeFrame *f, NodeState &
   // SmpNullOdd (R19): with several threads the odd ones reduce the null move less, so the threads differ.
   if (SmpNullOdd && num_threads > 1 && (td.thread_id & 1))
     r = std::max(r - SmpNullOdd, 1);
+  // NmpHashBound (R19, removed 04/11, back OFF for the retry of 26/11/2026): a hash lower bound below beta, from a
+  // search nearly as deep, is the value the pass has to keep; the null search is run against it. Clearing that bar
+  // but not beta sends the node to the verification below at half the depth instead of cutting it. Off: bar = beta,
+  // and the three NmpHashBound lines below never change the result.
+  const HashView &h = n.h;
+  const bool hb = NmpHashBound && h.bound == BOUND_LOW && val_known(h.value) && !val_decided(h.value) &&
+                  h.value < n.beta && h.depth >= n.depth - 2;
+  const int bar = hb ? h.value : n.beta;
   NullUndo nu;
   step_in_null(td, f, nu);
   f[1].in_check = false;
-  const int nv = -explore<AN>(td, f + 1, -n.beta, -n.beta + 1, n.depth - r, false, false);
+  const int nv = -explore<AN>(td, f + 1, -bar, -bar + 1, n.depth - r, false, false);
   step_out_null(td, nu);
-  if (nv < n.beta || val_won(nv))
+  if (nv < bar || val_won(nv))
     return NO_VALUE;
-  if (td.nmp_min_ply || n.depth < e_nmp_verify_depth(td)) {
+  if (nv >= n.beta && (td.nmp_min_ply || n.depth < e_nmp_verify_depth(td))) {
     PL_RULE(3);
     f->null_cuts += f->null_cuts < 255;
     return nv;
   }
-  td.nmp_min_ply = td.ply + NmpVerifyNum * (n.depth - r) / 4;
-  const int v = explore<AN>(td, f, n.beta - 1, n.beta, n.depth - r, false, false);
+  if (td.nmp_min_ply)   // NmpHashBound: under a verification already, a pass short of beta cuts nothing
+    return NO_VALUE;
+  const int verify_depth = nv >= n.beta ? n.depth - r : std::max(n.depth / 2, 1);
+  td.nmp_min_ply = td.ply + NmpVerifyNum * verify_depth / 4;
+  const int v = explore<AN>(td, f, n.beta - 1, n.beta, verify_depth, false, false);
   td.nmp_min_ply = 0;
   if (v < n.beta)
     return NO_VALUE;
   PL_RULE(4);
   f->null_cuts += f->null_cuts < 255;
-  return nv;
+  return nv >= n.beta ? nv : v;   // NmpHashBound: the pass only reached the hash bound; the verification cleared beta
 }
 
 // Capture probe (ProbCut): a capture that clears a raised beta in quiescence and then in a reduced search cuts the
@@ -1481,9 +1509,12 @@ static void count_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQue
     lmp_count = lmp_count * (1024 + s) / 1024;
   }
   // R19: ImpSlopeLmp (on since 03/11/2026, 01_params.inc), the count follows the continuous improvement instead of only
-  // the yes/no LmpNotImp (CorrAbsLmp, closed negative, removed 04/11/2026).
+  // the yes/no LmpNotImp. CorrAbsLmp (removed 04/11, back OFF for the retry of 26/11/2026): a large correction keeps
+  // more moves (see CorrAbsFut).
   if (ImpSlopeLmp)
     lmp_count = std::max(lmp_count * (1024 + ImpSlopeLmp * imp_adj(f) / 64) / 1024, 0);
+  if (CorrAbsLmp)
+    lmp_count += (int)((long long)lmp_count * (std::abs(n.signal) / CorrEvalDiv) * CorrAbsLmp / 1048576);
   if (f->move_count >= lmp_count && !(AN && (td.an_bits & AN_LMPNEAR) && (n.pv || f->ply <= 2))) {   // AnLmpNear
 #ifdef TRIUMV_PRUNELOG
     q.pl_count_off = true;
@@ -1524,6 +1555,14 @@ static bool skip_move(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q, 
   // the guard on a lost best value above was read before it).
   // A quiet move goes through the quiet gate (not on the previous line in a PV node), a capture or a check through the
   // capture gate.
+  // BnfpQuiet (R19, removed 04/11, back OFF for the retry of 26/11/2026): the quiet moves rated bad come after the
+  // losing captures; once there, a node whose evaluation plus BnfpQuiet per ply of reduced depth stays at or below
+  // alpha stops handing them out.
+  if (BnfpQuiet && !tact && !gives && !n.in_check && q.step == QS_QUIET_LOW &&
+      f->static_eval + BnfpQuiet * std::max(red_depth, 1) <= n.alpha) {
+    q.quiets_off = true;
+    return true;
+  }
   const bool skip = (!tact && !gives) ? !(f->follow_pv && n.pv) && quiet_gate<AN>(td, f, n, q, m, red_depth, ctx)
                                       : capture_gate<AN>(td, f, n, q, m, gives, red_depth, own_pieces, pr_exp);
   count_gate<AN>(td, f, n, q, pr_exp);
@@ -2752,7 +2791,12 @@ static int node_close(ThreadData &td, NodeFrame *f, NodeState &n) {
 #endif
   }
 #endif
-  if (!n.in_check && !(n.best_move && get_move_capture(n.best_move)) && dir_ok && learn_ok)
+  // CorrBadCapt (R19, removed 04/11, back OFF for the retry of 26/11/2026): a best move that is a capture usually says
+  // nothing about the static evaluation (the material was simply there), but a capture that loses the exchange and is
+  // still the best move does: with the lever on, the corrections also learn from it.
+  const bool capt_best = n.best_move && get_move_capture(n.best_move) &&
+                         !(CorrBadCapt && !see_holds(td, n.best_move, 0));
+  if (!n.in_check && !capt_best && dir_ok && learn_ok)
     on_eval_error(td, f, n);   // 13_learn.inc
   // CorrRepLearn (R19 S4.1; off at 0): a repetition was in reach and the corrected static
   // evaluation is below the draw: the corrections also learn toward the draw, the line can hold it.
@@ -2816,6 +2860,9 @@ static TRIUMV_SEARCH_CC int explore(ThreadData &td, NodeFrame *f, int alpha, int
   // Same count for the extensions from negative reduction (move_loop; BAKE NEGEXTMAX 11/10/2026).
   f->negext = 0;
   f->negext_path = f[-1].negext_path + f[-1].negext;
+  // LmrChain (retry 26/11/2026): read from the parent's move number (0 after a null move, so the count restarts).
+  if (LmrChain)
+    f->chain = (unsigned char)(f[-1].move_count == 1 ? std::min(f[-1].chain + 1, 16) : 0);
   if (C2SettleHorizon) {   // C2 idea 11: the settling plies along the line, the same count
     f->settle = 0;
     f->settle_path = f[-1].settle_path + f[-1].settle;

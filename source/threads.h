@@ -69,6 +69,7 @@ struct alignas(64) NodeFrame {
     unsigned char settle_path;    // C2SettleHorizon: settling plies along the line up to this node
     unsigned char nn_hold;        // C2HoldDepth / C2HoldQs: the children of this node keep its experts (06_nndirty.inc)
     unsigned char null_cuts;      // NmpSibCut: null-move cuts so far among the nodes of this frame, the children of one parent
+    unsigned char chain;          // LmrChain (retry 26/11/2026): plies of first moves above this node, up to 16 (the last free byte)
 };
 static_assert(sizeof(NodeFrame) == 64, "NodeFrame: one cache line");
 

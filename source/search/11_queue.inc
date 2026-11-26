@@ -1335,7 +1335,10 @@ __attribute__((noinline)) static int queue_next_full(MoveQueue &q) {
         for (int k = 0; ProbCutMiss && k < q.pc_miss_n; k++) missed |= q.pc_miss[k] == sm.move;
         PCMISS_STAT(g_pcmiss.demoted += missed);
         // D. Good capture: SEE >= -score x StGood / (19 x 1024); StGood = 1024 is the old -score/19, same truncation.
-        if (!missed && see_holds(td, sm.move, (int)(-(long long)sm.score * q.good_capt / 19456))) {
+        // CaptWinGood (R19, removed 04/11, back OFF for the retry of 26/11/2026): a capture that wins at least
+        // CaptWinGood is good whatever its history.
+        if (!missed && (see_holds(td, sm.move, (int)(-(long long)sm.score * q.good_capt / 19456)) ||
+                        (CaptWinGood && see_holds(td, sm.move, CaptWinGood)))) {
           if (q.cur < q.n_tact)
             queue_prefetch(q, q.list[q.cur].move);
           return sm.move;

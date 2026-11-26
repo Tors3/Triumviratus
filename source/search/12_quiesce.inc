@@ -115,7 +115,11 @@ static inline int contempt(const ThreadData &td) {
 }
 
 // A draw with a value close to zero: +-1 depending on the node count, so that draws are not all identical.
-static inline int draw_score(const ThreadData &td) { return -1 + (int)(td.nodes & 2) + contempt(td); }
+// DrawSpread (R19, removed 04/11, back OFF for the retry of 26/11/2026): five values, -2..+2, so that a line of draws
+// is less often scored as one.
+static inline int draw_score(const ThreadData &td) {
+  return (DrawSpread ? (int)(td.nodes % 5) - 2 : -1 + (int)(td.nodes & 2)) + contempt(td);
+}
 
 // ============================================================================
 // LEGALITY AND CHECK BEFORE MOVING
