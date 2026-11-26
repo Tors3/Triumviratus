@@ -489,7 +489,7 @@ void search_position_mt(int depth) {
   // Expected reply (TmExpect*): it needs a line of at least three moves (ours, the reply, our next). Computed only with
   // the option on, so nothing changes with it off.
   g_clock.expect_key = 0;
-  if ((TmExpectScale < 1000 || TmSurpriseScale > 1000) && line.pv_len >= 3) {
+  if ((TmExpectScale < 1000 || TmExpectFloor || TmSurpriseScale > 1000) && line.pv_len >= 3) {
     g_clock.expect_key = expected_key(thread_data[0], best_move, line.pv[1]);
     g_clock.expect_move = line.pv[2];
     g_clock.expect_score = line.score;

@@ -1091,7 +1091,13 @@ static void deepen(ThreadData &td) {
       if (elapsed > std::min(total_time * (TRIUMV_TMLOG_EXT / 100.0), (double)g_clock.maximum) ||
           td.root[lines - 1].score >= mating_in(3) || td.root[0].score == mated_at(2)) {
 #else
-      if (elapsed > std::min(total_time, (double)g_clock.maximum) ||
+      // TmExpectFloor (05/10, removed 08/10, back OFF for the retry of 26/11/2026): after the expected reply the
+      // stability rule stops the search very early, even below the depth of the previous move; with k > 0 the search
+      // does not stop below that depth - k, but only within the OPTIMAL time of the move (with the maximum, the side
+      // with the floor reached the later moves with less clock). 0 = off.
+      const bool below_floor = TmExpectFloor && g_clock.expected &&
+                               td.root_depth < g_clock.expect_depth - TmExpectFloor && elapsed < g_clock.optimum;
+      if ((elapsed > std::min(total_time, (double)g_clock.maximum) && !below_floor) ||
           td.root[lines - 1].score >= mating_in(3) || td.root[0].score == mated_at(2)) {
 #endif
         if (g_pondering.load(std::memory_order_relaxed))
