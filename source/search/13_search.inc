@@ -601,6 +601,37 @@ static bool king_in_danger(ThreadData &td, int s) {
   return false;
 }
 
+// Easy capture for the opponent (05/10, removed 08/10, back for the retry of 26/11/2026; read only by RfpOppCapture and
+// NmpOppCapture, both OFF): an enemy pawn attacks one of our pieces, an enemy minor our rook or queen, an enemy rook
+// our queen. Where there is one, an "improving" static evaluation is an illusion (material is about to change) and
+// the null move gives away exactly that capture. Leaves as soon as our exposed material is missing.
+static bool opp_easy_capture(const ThreadData &td) {
+  const int us = td.side, them = us ^ 1;
+  const int off = us == white ? 0 : 6, eoff = them == white ? 0 : 6;
+  const U64 occ = td.occupancies[both];
+  const U64 epawns = td.bitboards[P + eoff];
+  const U64 by_pawn = them == white ? ((epawns >> 7) & not_a_file) | ((epawns >> 9) & not_h_file)
+                                    : ((epawns << 7) & not_h_file) | ((epawns << 9) & not_a_file);
+  const U64 minors = td.bitboards[N + off] | td.bitboards[B + off];
+  const U64 rooks = td.bitboards[R + off], queens = td.bitboards[Q + off];
+  if (by_pawn & (minors | rooks | queens))
+    return true;
+  if (!(rooks | queens))
+    return false;
+  U64 by_minor = 0, bb = td.bitboards[N + eoff];
+  while (bb) { by_minor |= knight_attacks[get_ls1b_index(bb)]; pop_lsb_bb(bb); }
+  bb = td.bitboards[B + eoff];
+  while (bb) { by_minor |= get_bishop_attacks(get_ls1b_index(bb), occ); pop_lsb_bb(bb); }
+  if (by_minor & (rooks | queens))
+    return true;
+  if (!queens)
+    return false;
+  U64 by_rook = 0;
+  bb = td.bitboards[R + eoff];
+  while (bb) { by_rook |= get_rook_attacks(get_ls1b_index(bb), occ); pop_lsb_bb(bb); }
+  return (by_rook & queens) != 0;
+}
+
 // TransitionExt (retry 26/11/2026): does the capture leave the opponent with only king and pawns?
 static inline bool leaves_pawns_only(const ThreadData &td, int m) {
   if (!get_move_capture(m) || get_move_enpassant(m))
@@ -660,7 +691,7 @@ static TRIUMV_SEARCH_CC int node_open(ThreadData &td, NodeFrame *f, NodeState &n
       // toward it (one network evaluation, only for these nodes and only with the lever on).
       if (CorrRepLearn && !f->in_check) {
         n.expert = search_band(td);   // set further down for the nodes that go on; read by the lesson
-        f->static_eval = corrected_eval(static_evaluate(td), corr_signal(td, f));
+        f->static_eval = corrected_eval(static_evaluate(td), corr_fade(td, corr_signal(td, f)));
         if (f->static_eval < contempt(td))
           on_eval_toward(td, f, n, contempt(td), CorrRepLearn);
       }
@@ -926,7 +957,7 @@ static TRIUMV_SEARCH_CC void node_evaluate(ThreadData &td, NodeFrame *f, NodeSta
     // conversion push has just read it); a node evaluated from the hash stays unmarked.
     if ((PkCritRed | PkCritPrune) && n.disagree >= 0)
       n.pk_crit = std::abs(n.c2_pk != INT_MIN ? n.c2_pk : c2_pk_effect_fresh(td)) >= PkCritFrom;
-    f->static_eval = n.eval = corrected_eval(plain, n.signal + n.signal_x);
+    f->static_eval = n.eval = corrected_eval(plain, corr_fade(td, n.signal + n.signal_x));   // CorrFade: 09_history.inc
     if (n.h.hit) {
       if (val_known(n.h.value) && bound_covers(n.h.bound, n.h.value > n.eval))
         n.eval = n.h.value;
@@ -1064,7 +1095,12 @@ static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeS
   mult += by_expert(n.expert, RfpExp0, RfpExp1, RfpExp2, RfpExp3) + cell_off(C2C_RFP, n);
   if (g_c2_node)   // C2 idea 1 (21/10/2026, agent A): the multiplier per Consilium Plebis expert. OFF by default; SPRT pending
     mult += c2_tab[C2T_RFP][n.c2e];
-  const int lean = RfpImproving * n.improving + RfpOppWorse * n.opp_worse;   // the node's trend, per 1024 of mult
+  // RfpOppCapture (05/10, removed 08/10, back OFF for the retry of 26/11/2026; ours): the "improving" discount loses a
+  // share (/1024) when the opponent has an easy capture.
+  int imp = RfpImproving * n.improving;
+  if (RfpOppCapture && n.improving && opp_easy_capture(td))
+    imp = imp * (1024 - RfpOppCapture) / 1024;
+  const int lean = imp + RfpOppWorse * n.opp_worse;   // the node's trend, per 1024 of mult
   // R19 (off at 0): ImpSlopeRfp, the margin follows the continuous improvement; RfpNoThreat (removed 04/11, back OFF
   // for the retry of 26/11/2026), a lower margin when no enemy pawn attacks one of our pieces, a cheap sign that
   // nothing of ours hangs.
@@ -1156,7 +1192,8 @@ static TRIUMV_SEARCH_CC int null_probe(ThreadData &td, NodeFrame *f, NodeState &
   if (!n.cut || f->static_eval < floor || n.excluded || !pieces || td.ply < td.nmp_min_ply || n.beta < -NmpBetaFloor ||
       (AN && gd_skip_null(td, n)) ||
       (AN && (td.an_bits & AN_NMPZUG) && td.root_depth >= 11 && td.side != td.root_side && few_moves(td)) ||
-      (NmpFewMoves && count_bits(td.occupancies[both]) <= NmpFewPieces && few_moves(td, NmpFewMoves)))
+      (NmpFewMoves && count_bits(td.occupancies[both]) <= NmpFewPieces && few_moves(td, NmpFewMoves)) ||
+      (NmpOppCapture && opp_easy_capture(td)))   // NmpOppCapture (retry 26/11/2026, OFF): no pass that gives away a capture
     return NO_VALUE;
   // NmpNpmFloor (22/10/2026, was C2NmpMask): little non-pawn material left for the side that would pass, where
   // zugzwang is common. Counted on the board, so it does not depend on the network.

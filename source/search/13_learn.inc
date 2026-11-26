@@ -300,7 +300,8 @@ static void on_eval_error(ThreadData &td, NodeFrame *f, const NodeState &n) {
   const long long dq =
       64LL * n.depth + (long long)by_exp4(n.expert, CorrDepthQ0, CorrDepthQ1, CorrDepthQ2, CorrDepthQ3) * n.depth * n.depth;
   const int amount =
-      (int)std::clamp((long long)(n.best - f->static_eval) * dq * (n.best_move ? CorrBonusHi : CorrBonusLo) / 8192,
+      (int)std::clamp((long long)(n.best - f->static_eval) * dq * (n.best_move ? CorrBonusHi : CorrBonusLo) / 8192 *
+                          (CorrFade & 2 ? 199 : 1) / (CorrFade & 2 ? 199 - std::min(td.fifty, 100) : 1),   // CorrFade bit 2
                       (long long)-CorrBonusMaxLo, (long long)CorrBonusMaxHi);
   Learner(td, f, n.expert).corrections(CorrLearnW * amount / 1024);
   if (n.net_ok) {   // CorrNetW (09_history.inc): the three cells of the hidden state this node was evaluated with

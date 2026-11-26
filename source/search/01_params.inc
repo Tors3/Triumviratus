@@ -1825,6 +1825,10 @@
   P(QsPushSee, 74, 0, 600)               /*   and SEE >= -this                                                */ \
   P(NullThreatExt, 0, 0, 4000)           /* null move failing by more than this below beta: one ply more (threat extension) */ \
   P(TransitionExt, 0, 0, 1)              /* a capture that leaves the opponent only king and pawns: one ply more */ \
+  P(RfpOppCapture, 0, 0, 1024)           /* share (/1024) of the RFP "improving" discount lost when the opponent has an easy capture */ \
+  P(NmpOppCapture, 0, 0, 1)              /* no null move when the opponent has an easy capture                */ \
+  P(QsQuietHash, 0, 0, 1)                /* non-PV quiescence: a quiet hash move with a lower/exact bound is searched */ \
+  P(CorrFade, 0, 0, 3)                   /* bits: 1 correction damped with the fifty-move counter, 2 lesson undamped */ \
   P(ContemptAhead, 0, 0, 200)            /* draw worth -this for the root side when the last move closed ahead (lists) */ \
   P(ContemptAheadFrom, 100, 0, 1000)     /*   from this root score                                            */ \
   /* -- 09/11/2026 evening, ideas of ours, OFF; each measured before any SPRT (docs: A8) --                          */ \

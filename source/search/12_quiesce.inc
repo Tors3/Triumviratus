@@ -616,6 +616,23 @@ static inline bool qs_push_worth(ThreadData &td, const QsWalk &w, int m, bool gi
   }
   return see_holds(td, m, -QsPushSee);
 }
+// QsQuietHash (05/10, removed 08/10, back OFF for the retry of 26/11/2026; ours): in non-PV quiescence nodes the QUIET
+// hash move with a lower or exact bound is searched like a tactical move: the hash says that move held a value here,
+// and quiescence would lose it at the horizon. The queue already hands it out first; it meets the futility of a
+// plain capture with no victim and the exchange test of the captures.
+static inline bool qs_qhash_worth(ThreadData &td, const QsWalk &w, int m, bool gives, int seen, int alpha, int &best) {
+  if (val_lost(best))
+    return true;
+  if (!gives && move_to(m) != w.prev_to && !val_lost(w.fut_base)) {
+    if (seen > QsGate)
+      return false;
+    if (w.fut_base <= alpha) {
+      best = std::max(best, w.fut_base);
+      return false;
+    }
+  }
+  return see_holds(td, m, -by_exp4(w.ex, QsSee0, QsSee1, QsSee2, QsSee3));
+}
 
 // QCHK (AnQsChecks, analysis mode, 09/10/2026, our idea): at the first quiescence ply called by the main search, quiet
 // moves that give check with SEE >= 0 are tried after the tactical ones; the child (in check) is a normal quiescence.
@@ -676,7 +693,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     if (mat_cut) {
       g_qsm_cuts++;
       int raw_unused;
-      const int ev = corrected_eval(node_eval(td, h, raw_unused), signal + corr_signal_extra(td));
+      const int ev = corrected_eval(node_eval(td, h, raw_unused), corr_fade(td, signal + corr_signal_extra(td)));
       if (ev < beta)
         g_qsm_wrong++;
     }
@@ -691,7 +708,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     const int plain = node_eval(td, h, eval_raw);
     // CorrNetW (OFF): the correction by hidden state, when the network has just evaluated this very position.
     const int net_x = (CorrNetW && fresh) ? CorrNetW * corr_net_sum(td, nn_x1_signs(td.nnpos)) : 0;
-    f->static_eval = best = corrected_eval(plain, signal + corr_signal_extra(td) + net_x);
+    f->static_eval = best = corrected_eval(plain, corr_fade(td, signal + corr_signal_extra(td) + net_x));
     // A hash bound on the right side is a better estimate than the evaluation.
     if (h.hit && val_known(h.value) && !val_decided(h.value) && bound_covers(h.bound, h.value > best))
       best = h.value;
@@ -721,6 +738,8 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
   // queue has handed it out first. Off, qs_push is 0 and the loop is the usual one.
   const int qs_push = QsPasserPush && !in_check ? qs_passer_push(td) : 0;
   bool push_left = qs_push != 0 && qs_push != q.hash_move;
+  const bool quiet_hash = QsQuietHash && !pv && !in_check && h.move && !is_tactical(h.move) &&   // qs_qhash_worth
+                          (h.bound == BOUND_LOW || h.bound == BOUND_EXACT);
   for (;;) {
     bool extra = false;   // the push handed out here, not by the queue (its legality is not known)
     if ((m = queue_next(q)) == 0) {
@@ -733,7 +752,10 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     if (!gen_legal && !legal_before(td, safety, m))
       continue;
     const bool gives = checks_before(td, safety, m);
-    if (push ? !qs_push_worth(td, w, m, gives, ++seen, alpha, best) : !qs_worth(td, w, m, gives, ++seen, alpha, best))
+    const bool qhash = quiet_hash && m == h.move && !push;
+    if (push    ? !qs_push_worth(td, w, m, gives, ++seen, alpha, best)
+        : qhash ? !qs_qhash_worth(td, w, m, gives, ++seen, alpha, best)
+                : !qs_worth(td, w, m, gives, ++seen, alpha, best))
       continue;
 
     UndoInfo u;

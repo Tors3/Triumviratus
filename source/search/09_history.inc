@@ -738,5 +738,14 @@ static inline int corr_net_sum(const ThreadData &td, unsigned signs) {
 static inline int corrected_eval(int v, int signal) {
   return std::clamp(v + signal / CorrEvalDiv, -TB_WIN_FLOOR + 1, TB_WIN_FLOOR - 1);   // CorrEvalDiv: was 131072
 }
+// CorrFade (06/10, removed 08/10, back OFF for the retry of 26/11/2026; ours): the network damps the evaluation with
+// the fifty-move counter, the correction is added afterwards at full size. Bit 1: the correction is damped the same
+// way when it is read (in the evaluation only; the selectivity reads the whole |signal|). Bit 2 (on_eval_error): the
+// lesson is brought back to undamped units.
+static inline int corr_fade(const ThreadData &td, int signal) {
+  if (!(CorrFade & 1))
+    return signal;
+  return (int)((long long)signal * (199 - std::min(td.fifty, 100)) / 199);
+}
 
 // The update of the correction tables (Learner::corrections) is in 13_learn.inc, with the events that teach them.
