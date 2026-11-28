@@ -36,6 +36,7 @@ struct NodeState {
   int  best, best_move, cap_value;
   int  moves;                     // legal moves searched (the frame's counter is reused by the singular search)
   int  eval, eval_raw, signal;
+  int  eval_plain;                // CorrRefresh: the uncorrected evaluation of the node, INT_MIN when not computed here
   int  signal_x;                  // experimental corrections in the evaluation only, not in the selectivity (CorrExpertW)
   int  prev_to;
   int  pc_miss_n;                 // ProbCutMiss: how many captures pc_miss (below) holds
@@ -400,6 +401,54 @@ static inline int c2_imbalance(const ThreadData &td, int static_eval) {
   return 0;
 }
 
+// R13 (23/11/2026, a known idea in our form, OFF; 01_params.inc): a reduction term per combination of seven facts of
+// the node and the move, on top of the terms of red_final_v80, so that two facts together can weigh other than the sum
+// of each alone. Fact bits: 1 pv node, 2 cut node, 4 improving, 8 hash PV mark, 16 tactical move, 32 gives check,
+// 64 the hash move. Each lever belongs to one set of facts (lmrf_masks: singles, pairs, triples) and counts when all
+// its facts hold; the 128 sums are a table, rebuilt at every setoption in dev and a constant in the release. All 0:
+// g_lmrf_on false and the term is not read.
+#define LMRF_LIST                                                                                                      \
+  {LmrFP,   LmrFC,   LmrFI,   LmrFT,   LmrFX,   LmrFG,   LmrFH,   LmrFPI,  LmrFPT,  LmrFPX,  LmrFPG,  LmrFPH,          \
+   LmrFCI,  LmrFCT,  LmrFCX,  LmrFCG,  LmrFCH,  LmrFIT,  LmrFIX,  LmrFIG,  LmrFIH,  LmrFTX,  LmrFTG,  LmrFTH,          \
+   LmrFXG,  LmrFXH,  LmrFGH,  LmrFPIT, LmrFPIX, LmrFPIG, LmrFPIH, LmrFPTX, LmrFPTG, LmrFPTH, LmrFPXG, LmrFPXH,         \
+   LmrFPGH, LmrFCIT, LmrFCIX, LmrFCIG, LmrFCIH, LmrFCTX, LmrFCTG, LmrFCTH, LmrFCXG, LmrFCXH, LmrFCGH, LmrFITX,         \
+   LmrFITG, LmrFITH, LmrFIXG, LmrFIXH, LmrFIGH, LmrFTXG, LmrFTXH, LmrFTGH, LmrFXGH}
+constexpr int LMRF_N = 57;
+static constexpr int lmrf_masks[LMRF_N] = {1,  2,  4,  8,  16, 32, 64, 5,  9,  17, 33, 65, 6,  10, 18,
+                                           34, 66, 12, 20, 36, 68, 24, 40, 72, 48, 80, 96, 13, 21, 37,
+                                           69, 25, 41, 73, 49, 81, 97, 14, 22, 38, 70, 26, 42, 74, 50,
+                                           82, 98, 28, 44, 76, 52, 84, 100, 56, 88, 104, 112};
+static constexpr std::array<int, 128> make_lmrf_tab(const int (&w)[LMRF_N]) {
+  std::array<int, 128> t{};
+  for (int s = 0; s < 128; s++) {
+    int v = 0;
+    for (int i = 0; i < LMRF_N; i++)
+      if ((s & lmrf_masks[i]) == lmrf_masks[i])
+        v += w[i];
+    t[s] = v;
+  }
+  return t;
+}
+static constexpr bool lmrf_any(const int (&w)[LMRF_N]) {
+  for (int i = 0; i < LMRF_N; i++)
+    if (w[i]) return true;
+  return false;
+}
+#ifdef TRIUMV_RELEASE
+static constexpr int lmrf_w[LMRF_N] = LMRF_LIST;
+static constexpr std::array<int, 128> lmrf_tab = make_lmrf_tab(lmrf_w);
+static constexpr bool g_lmrf_on = lmrf_any(lmrf_w);
+#else
+static std::array<int, 128> lmrf_tab{};
+static bool g_lmrf_on = false;
+static void lmrf_refresh() {
+  const int w[LMRF_N] = LMRF_LIST;
+  lmrf_tab = make_lmrf_tab(w);
+  g_lmrf_on = lmrf_any(w);
+}
+#endif
+#undef LMRF_LIST
+
 #define HIST_DIV_ARGS HistDivScale, HistDivTilt, HistDivMid, HistDivCurve, HistDivSlope
 #ifdef TRIUMV_RELEASE
 static constexpr std::array<int, 16> hist_div = make_hist_div(HIST_DIV_ARGS);
@@ -412,6 +461,7 @@ static std::array<unsigned long long, 16> hist_recip;
 static void param_tables_refresh() {
   c2_tables_refresh();
   c2_sel_refresh();
+  lmrf_refresh();
   hist_div = make_hist_div(HIST_DIV_ARGS);
   all_node_recip = make_all_node_recip(LmrAllDivBase);
   hist_recip = make_hist_recip(hist_div);
@@ -547,6 +597,9 @@ static inline int red_final_v80(const ThreadData &td, const NodeFrame *f, const 
     r -= LmrGives;
   if (LmrChain)
     r -= LmrChain * f->chain;
+  // R13 (OFF): the term of the node's and the move's facts (lmrf_tab above).
+  if (g_lmrf_on)
+    r += lmrf_tab[n.pv | n.cut << 1 | n.improving << 2 | f->tt_pv << 3 | tact << 4 | gives << 5 | (m == n.h.move) << 6];
   if (SmpLmrNoise && num_threads > 1)
     r += (int)((td.nodes + (U64)td.thread_id * 61) % (U64)(2 * SmpLmrNoise + 1)) - SmpLmrNoise;
   return r;
@@ -927,6 +980,7 @@ __attribute__((always_inline)) static inline int tablebase_probe(ThreadData &td,
 // --------------------------------------------------------------------------
 static TRIUMV_SEARCH_CC void node_evaluate(ThreadData &td, NodeFrame *f, NodeState &n) {   // System V: 09_history.inc
   n.eval_raw = tt_eval_none;
+  n.eval_plain = INT_MIN;
   n.disagree = -1;
   n.net_ok = false;
   if (n.in_check) {
@@ -939,6 +993,7 @@ static TRIUMV_SEARCH_CC void node_evaluate(ThreadData &td, NodeFrame *f, NodeSta
     if (C2PkStale)   // shallow node: a pawn-king miss reuses the last outputs (01_params.inc)
       nn_set_pk_stale(td.nnpos, n.depth <= C2PkStale);
     const int plain = node_eval(td, n.h, n.eval_raw);
+    n.eval_plain = plain;
     n.disagree = td.nn_disagree;   // -1 when node_eval took the evaluation from the hash
     // CorrNetW (09/11/2026, OFF; 09_history.inc): the hidden state of a fresh evaluation and its correction, which
     // enters the evaluation only (signal_x).
@@ -1081,10 +1136,10 @@ static TRIUMV_SEARCH_CC int eval_gates(ThreadData &td, NodeFrame *f, NodeState &
 template <bool AN>
 static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeState &n) {
   const int max_depth = n.hunt_mate ? RfpHuntDepth : e_rfp_max_depth(td);
-  // Verified extension (24/11/2026, baked from the RfpQsExt option at 4): up to 4 plies past the depth limit the rule
-  // still applies, but its verdict must be confirmed by a null-window quiescence search at beta (below, before the
-  // return). Not in mate hunts.
-  const bool qs_verify = !n.hunt_mate && n.depth >= max_depth && n.depth < max_depth + 4;
+  // Verified extension (RfpQsExt, baked at 4 on 24/11/2026, a parameter again since 29/11/2026 for its test at a long
+  // time control): up to RfpQsExt plies past the depth limit the rule still applies, but its verdict must be confirmed
+  // by a null-window quiescence search at beta (below, before the return). Not in mate hunts.
+  const bool qs_verify = RfpQsExt && !n.hunt_mate && n.depth >= max_depth && n.depth < max_depth + RfpQsExt;
   if (f->tt_pv || (n.depth >= max_depth && !qs_verify) || n.eval < n.beta || (n.h.move && !n.tact_hash) ||
       val_lost(n.beta) || val_won(n.eval))
     return NO_VALUE;
@@ -1123,6 +1178,8 @@ static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeS
   // evaluation the correction has raised). Both at 0: the old margin.
   const int corr = n.signal / RfpCorrDiv;
   int margin = mult * n.depth - lean * mult / 1024 + std::abs(corr) + RfpCorrSign * corr / 1024 + RfpMarginBase - r19;
+  if (RfpPk)   // S5 (01_params.inc): the margin narrows as the pawn-king subnetwork weighs more
+    margin -= RfpPk * std::min(std::abs(c2_pk_effect_now(td)), 400) / 256;
   // C2 idea 7 (21/10/2026, agent A): the two perspectives evaluate with different experts (the routing table puts the
   // material of the two sides in different classes): the evaluation of an unbalanced position is trusted less (or more,
   // with a negative value). OFF by default; SPRT pending.
@@ -1306,7 +1363,8 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int capture_probe_search(Threa
     }
     step_out(td, m, u);
     // Audit 25/11/2026: after the stop flag the verification search returns a meaningless value (the draw score of
-    // node_open); it must not become a lower bound in the hash table, which survives into the next move.
+    // node_open); it must not become a lower bound in the hash table, which survives into the next move. (This is the
+    // former ProbCutFix bit 2 of 22/11/2026, always on since the audit.)
     if (stop_threads.load(std::memory_order_relaxed))
       return NO_VALUE;
     PCMISS_STAT(g_pcmiss.tried++);
@@ -1334,6 +1392,11 @@ __attribute__((always_inline)) static inline TRIUMV_SEARCH_CC int capture_probe(
                        by_expert(n.expert, ProbCutExp0, ProbCutExp1, ProbCutExp2, ProbCutExp3) + cell_off(C2C_PCUT, n);
   if (n.depth < ProbCutMinDepth || val_decided(n.beta) || (val_known(n.h.value) && n.h.value < cut_beta) ||
       n.root)   // no ProbCut at the root (AuditRootCuts, baked 26/11/2026; 01_params.inc)
+    return NO_VALUE;
+  // ProbCutFix (22/11/2026, code audit, OFF; the former bit 1): the excluded node of a singular search shares the
+  // singular node's key, so the hash write of the probe replaced the node's own deeper entry and its hash move with a
+  // shallow capture entry. In practice the probe already stops on the singular node's hash value.
+  if (ProbCutFix && n.excluded)
     return NO_VALUE;
   return capture_probe_search<AN>(td, f, n, cut_beta);
 }
@@ -1433,8 +1496,11 @@ static bool quiet_gate(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q,
   // test accepts SeeAbove more per ply of corrected depth when static >= alpha. All 0: the old gate.
   const bool above = f->static_eval >= n.alpha;
   int hist = (*f[-1].cont_hist)[pc][to] + (*f[-2].cont_hist)[pc][to] + pawn_row(td)[pc][to];
+  // S4 (01_params.inc): a deeper threshold with few moves and with a flat evaluation (positive = prune less)
+  const int s4 = (HistFewMoves ? HistFewMoves * std::max(0, 20 - q.n_all) / 8 : 0) +
+                 (HistFlat && std::abs(imp_adj(f)) < 30 ? HistFlat : 0);
   if (hist < -(QuietHistPrune * n.depth + QuietHistBase +
-               (HistCut * n.cut - HistAll * n.all + HistAbove * above) * n.depth)) {
+               (HistCut * n.cut - HistAll * n.all + HistAbove * above) * n.depth + s4)) {
     PL_RULE(13);
     return true;
   }
@@ -1591,9 +1657,9 @@ template <bool AN>
 static bool skip_move(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q, int m, bool tact, bool gives,
                       int r, int ctx) {
   const int us = td.side;
-  // In check (24/11/2026, baked from the EvasKeep option): the few legal replies are all searched; the capture gate
-  // would read there a static evaluation copied from two plies back.
-  if (n.root || val_lost(n.best) || (AN && n.crystal) || n.in_check)
+  // In check (EvasKeep, baked at 1 on 24/11/2026, a parameter again since 29/11/2026): the few legal replies are all
+  // searched; the capture gate would read there a static evaluation copied from two plies back.
+  if (n.root || val_lost(n.best) || (AN && n.crystal) || (EvasKeep && n.in_check))
     return false;
   const U64 own_pieces = td.occupancies[us] & ~td.bitboards[us == white ? P : p] & ~td.bitboards[us == white ? K : k];
   if (!own_pieces)
@@ -2062,6 +2128,14 @@ static TRIUMV_SEARCH_CC int singular_probe(ThreadData &td, NodeFrame *f, NodeSta
     return 0;
 
   if (v < s_beta) {
+    // SingDecided (R15, 23/11/2026, a known idea in our form, OFF): once the root score of the line searched is decided
+    // by more than SingDecided, the singular move is not extended (the multi-cut and the negative extensions below
+    // stay): in a won or lost ending the extensions only push the line deeper, seldepth grows and the depth does not.
+    if (SingDecided) {
+      const int rs = td.root[td.pv_idx].score;
+      if (rs > -infinity && rs < infinity && std::abs(rs) >= SingDecided)
+        return 0;
+    }
     // Extra plies: a ladder on the gap under the bar. The first rung is a threshold built from the node facts, plus
     // an offset per expert; every further rung sits one step higher, and the step has its own weights of the same
     // facts. A move earns one extra ply per rung it clears, up to SingRungs. The step may shrink or grow with depth
@@ -2839,6 +2913,12 @@ static int node_close(ThreadData &td, NodeFrame *f, NodeState &n) {
   // usual condition.
   const bool learn_ok = !((CorrLearnMode & 1) && n.excluded && !n.moves) && !((CorrLearnMode & 2) && n.excluded) &&
                         !((CorrLearnMode & 4) && val_decided(n.best));
+  // CorrRefresh (R4, 23/11/2026, a known idea in our form, OFF): the subtree has taught the same correction entries
+  // the node read at its entry, so the lesson compares the searched value with the evaluation corrected as the tables
+  // are now; the old value is put back after the lessons, since a verification search shares this frame with its node.
+  const int static_kept = f->static_eval;
+  if (CorrRefresh && !n.in_check && n.eval_plain != INT_MIN)
+    f->static_eval = corrected_eval(n.eval_plain, corr_signal(td, f) + n.signal_x);
   const bool dir_ok = (n.best > f->static_eval) == (n.best_move != 0) ||
                       ((CorrLearnMode & 8) && n.pv && n.best_move && n.best < n.beta);
 #ifdef TRIUMV_CORRSTATS
@@ -2862,12 +2942,16 @@ static int node_close(ThreadData &td, NodeFrame *f, NodeState &n) {
   // still the best move does: with the lever on, the corrections also learn from it.
   const bool capt_best = n.best_move && get_move_capture(n.best_move) &&
                          !(CorrBadCapt && !see_holds(td, n.best_move, 0));
-  if (!n.in_check && !capt_best && dir_ok && learn_ok)
+  const bool err_learn = !n.in_check && !capt_best && dir_ok && learn_ok;
+  if (err_learn)
     on_eval_error(td, f, n);   // 13_learn.inc
   // CorrRepLearn (R19 S4.1; off at 0): a repetition was in reach and the corrected static
   // evaluation is below the draw: the corrections also learn toward the draw, the line can hold it.
-  if (CorrRepLearn && n.rep_seen && !n.in_check && !n.excluded && f->static_eval < contempt(td))
+  // 23/11/2026: only when the node has not already learned from its own searched value (no double lesson in the
+  // same direction: with alpha raised to the draw, on_eval_error already pulls toward it).
+  if (CorrRepLearn && !err_learn && n.rep_seen && !n.in_check && !n.excluded && f->static_eval < contempt(td))
     on_eval_toward(td, f, n, contempt(td), CorrRepLearn);
+  f->static_eval = static_kept;   // CorrRefresh: see above
 
   // Store the result (not for an exclusion search, nor for a secondary line at the root).
   if (!n.excluded && !(n.root && td.pv_idx)) {

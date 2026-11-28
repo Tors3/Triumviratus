@@ -320,3 +320,12 @@ static void on_eval_toward(ThreadData &td, NodeFrame *f, const NodeState &n, int
                                      (long long)-CorrBonusMaxLo, (long long)CorrBonusMaxHi);
   Learner(td, f, n.expert).corrections((int)((long long)CorrLearnW * amount / 1024 * w / 1024));
 }
+
+// CorrRepLearnQs (R1, 23/11/2026, OFF; 12_quiesce.inc): the same lesson for a quiescence node, as a node of one ply
+// (the depth term of a quiescence node would be 0) with the expert of its material.
+static void qs_learn_toward(ThreadData &td, NodeFrame *f, int target, int w) {
+  NodeState n{};
+  n.depth = 1;
+  n.expert = search_band(td);
+  on_eval_toward(td, f, n, target, w);
+}

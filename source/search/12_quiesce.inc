@@ -637,21 +637,35 @@ static inline bool qs_qhash_worth(ThreadData &td, const QsWalk &w, int m, bool g
 // QCHK (AnQsChecks, analysis mode, 09/10/2026, our idea): at the first quiescence ply called by the main search, quiet
 // moves that give check with SEE >= 0 are tried after the tactical ones; the child (in check) is a normal quiescence.
 // QCHK = false is the plain quiescence.
+static void qs_learn_toward(ThreadData &td, NodeFrame *f, int target, int w);   // 13_learn.inc (CorrRepLearnQs)
+
 // noinline (25/11/2026, speed, same values): explore<true> (analysis mode, also `go infinite`) had put quiesce<true>, its
 // only call, in line, and with it a second MoveQueue: the frame of explore<true> passed the 4 KB of the stack probe
 // (4,104-4,136 bytes against 4,088 before the inlining patches of 25/11), so every node called __chkstk. Out of line,
 // as quiesce<false> always was, the frame stays below. The game search (explore<false>) is unchanged.
+// first (QsTtQuiet, 23/11/2026): true at the first quiescence ply called by the main search.
 template <bool QCHK = false>
-__attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
+__attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv,
+                                                              bool first = true) {
   // ---- 1. Early exits -------------------------------------------------------
   td.pv_length[td.ply] = td.ply;
   // Expert holds: quiescence is below any depth limit (C2HoldDepth); C2HoldQs holds here only.
   if (C2HoldDepth || C2HoldQs)   // read by step_in only while a hold lever is on (25/11/2026)
     f->nn_hold = 1;
+  bool rep_seen = false;   // CorrRepLearnQs
   if (alpha < contempt(td) && td_upcoming_repetition(td)) {   // a repetition is in reach: the draw is a floor
+    rep_seen = true;
     alpha = draw_score(td);
-    if (alpha >= beta)
+    if (alpha >= beta) {
+      // CorrRepLearnQs (R1, 23/11/2026, OFF): CorrRepLearn of the main search, here with a lesson of one ply. The node
+      // closes before its evaluation, so the evaluation is made for the lesson only, with the lever on.
+      if (CorrRepLearnQs && !f->in_check) {
+        f->static_eval = corrected_eval(static_evaluate(td), corr_signal(td, f));
+        if (f->static_eval < contempt(td))
+          qs_learn_toward(td, f, contempt(td), CorrRepLearnQs);
+      }
       return alpha;
+    }
   }
   if (pv && td.sel_depth < td.ply + 1)
     td.sel_depth = td.ply + 1;
@@ -709,6 +723,8 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     // CorrNetW (OFF): the correction by hidden state, when the network has just evaluated this very position.
     const int net_x = (CorrNetW && fresh) ? CorrNetW * corr_net_sum(td, nn_x1_signs(td.nnpos)) : 0;
     f->static_eval = best = corrected_eval(plain, corr_fade(td, signal + corr_signal_extra(td) + net_x));
+    if (CorrRepLearnQs && rep_seen && f->static_eval < contempt(td))   // R1, for the node that goes on (see above)
+      qs_learn_toward(td, f, contempt(td), CorrRepLearnQs);
     // A hash bound on the right side is a better estimate than the evaluation.
     if (h.hit && val_known(h.value) && !val_decided(h.value) && bound_covers(h.bound, h.value > best))
       best = h.value;
@@ -752,10 +768,19 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     if (!gen_legal && !legal_before(td, safety, m))
       continue;
     const bool gives = checks_before(td, safety, m);
+    ++seen;
     const bool qhash = quiet_hash && m == h.move && !push;
-    if (push    ? !qs_push_worth(td, w, m, gives, ++seen, alpha, best)
-        : qhash ? !qs_qhash_worth(td, w, m, gives, ++seen, alpha, best)
-                : !qs_worth(td, w, m, gives, ++seen, alpha, best))
+    // QsTtQuiet (R8, 23/11/2026, a known idea in our form, OFF): a quiet hash move whose entry is not an upper bound
+    // (a deeper search found it good) is searched here too, when its exchange holds; other quiet moves stay out.
+    // Only at the first quiescence ply and only from an entry of the main search (depth above the quiescence one):
+    // the first form (every ply, any entry) fed on itself, since quiescence stores its own best move, and built
+    // chains of quiet moves (stopped at -6.4 +- 5.4 / 4,028).
+    const bool tt_quiet = QsTtQuiet && first && !f->in_check && m == q.hash_move && !is_tactical(m) &&
+                          h.bound != BOUND_UP && h.depth > hd_qs();
+    if (tt_quiet ? !see_holds(td, m, 0)
+        : push   ? !qs_push_worth(td, w, m, gives, seen, alpha, best)
+        : qhash  ? !qs_qhash_worth(td, w, m, gives, seen, alpha, best)
+                 : !qs_worth(td, w, m, gives, seen, alpha, best))
       continue;
 
     UndoInfo u;
@@ -764,7 +789,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
       continue;
     }
     f[1].in_check = gives;
-    const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv);
+    const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv, false);
     step_out(td, m, u);
 
     if (value <= best)
@@ -796,7 +821,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
           continue;
         count++;
         f[1].in_check = true;
-        const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv);
+        const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv, false);
         step_out(td, qm, u);
         if (stop_threads.load(std::memory_order_relaxed))
           return 0;

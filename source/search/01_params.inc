@@ -1787,6 +1787,78 @@
   P(ImpSlopeLmp, 192, -1024, 1024)       /*   move count scaled by (1024 + this * adj / 64) / 1024 (baked 03/11) */ \
   P(ImpSlopeRfp, 0, -1024, 1024)         /*   reverse-futility margin minus this * adj / 64                   */ \
   P(ImpSlopeNmp, 0, -1024, 1024)         /*   null-move floor minus this * adj / 64                           */ \
+  /* -- 9.0 plan groups S4 and S5 (18/11/2026, ported 23/11/2026; all 0 = off, identical tree; SPSA pending) --       */ \
+  /* "moves" = moves the queue has generated (n_all). Positive = prune less.                                          */ \
+  P(HistFewMoves, 0, -4096, 4096)        /* S4: history-pruning threshold deeper by this * max(0, 20 - moves) / 8  */ \
+  P(HistFlat, 0, -4096, 4096)            /* S4: history-pruning threshold deeper by this when |imp| < 30           */ \
+  P(RfpPk, 0, -1024, 1024)               /* S5: reverse-futility margin minus this * min(|pawn-king effect|, 400) / 256 */ \
+  /* -- known ideas of 2026, written in our form (23/11/2026; all 0 = off, identical tree; SPRT or SPSA pending) --   */ \
+  P(CorrRepLearnQs, 0, 0, 2048)          /* R1: CorrRepLearn in the quiescence search too (a one-ply lesson), /1024 */ \
+  P(CorrRefresh, 0, 0, 1)                /* R4: the end-of-node lesson reads the corrections as they are now     */ \
+  P(EvasKeep, 1, 0, 1)                   /* R3: in check no move is skipped by the move gates (baked at 1, 24/11) */ \
+  P(QsTtQuiet, 0, 0, 1)                  /* R8: a quiet hash move (not an upper bound) is searched in quiescence  */ \
+  P(RfpQsExt, 4, 0, 8)                   /* R9: reverse futility this many plies past its depth limit, verified by a quiescence search (baked at 4, 24/11; its test at 40+0.4 is pending) */ \
+  P(SingDecided, 0, 0, 32000)            /* R15: |root score| from which the singular search extends no more      */ \
+  /* R13: a reduction term per combination of node facts, 1024ths of a ply, positive = more reduction (see LMRF_LIST,  */ \
+  /* 13_search.inc). Letters: P pv node, C cut node, I improving, T hash PV mark, X tactical move, G gives check,     */ \
+  /* H the hash move. Singles, pairs and triples; P and C never hold together, so their combinations are left out.   */ \
+  P(LmrFP, 0, -1024, 1024)                                                                                            \
+  P(LmrFC, 0, -1024, 1024)                                                                                            \
+  P(LmrFI, 0, -1024, 1024)                                                                                            \
+  P(LmrFT, 0, -1024, 1024)                                                                                            \
+  P(LmrFX, 0, -1024, 1024)                                                                                            \
+  P(LmrFG, 0, -1024, 1024)                                                                                            \
+  P(LmrFH, 0, -1024, 1024)                                                                                            \
+  P(LmrFPI, 0, -1024, 1024)                                                                                           \
+  P(LmrFPT, 0, -1024, 1024)                                                                                           \
+  P(LmrFPX, 0, -1024, 1024)                                                                                           \
+  P(LmrFPG, 0, -1024, 1024)                                                                                           \
+  P(LmrFPH, 0, -1024, 1024)                                                                                           \
+  P(LmrFCI, 0, -1024, 1024)                                                                                           \
+  P(LmrFCT, 0, -1024, 1024)                                                                                           \
+  P(LmrFCX, 0, -1024, 1024)                                                                                           \
+  P(LmrFCG, 0, -1024, 1024)                                                                                           \
+  P(LmrFCH, 0, -1024, 1024)                                                                                           \
+  P(LmrFIT, 0, -1024, 1024)                                                                                           \
+  P(LmrFIX, 0, -1024, 1024)                                                                                           \
+  P(LmrFIG, 0, -1024, 1024)                                                                                           \
+  P(LmrFIH, 0, -1024, 1024)                                                                                           \
+  P(LmrFTX, 0, -1024, 1024)                                                                                           \
+  P(LmrFTG, 0, -1024, 1024)                                                                                           \
+  P(LmrFTH, 0, -1024, 1024)                                                                                           \
+  P(LmrFXG, 0, -1024, 1024)                                                                                           \
+  P(LmrFXH, 0, -1024, 1024)                                                                                           \
+  P(LmrFGH, 0, -1024, 1024)                                                                                           \
+  P(LmrFPIT, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIX, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTX, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIT, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIX, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTX, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFITX, 0, -1024, 1024)                                                                                          \
+  P(LmrFITG, 0, -1024, 1024)                                                                                          \
+  P(LmrFITH, 0, -1024, 1024)                                                                                          \
+  P(LmrFIXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFIXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFIGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFTXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFTXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFTGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFXGH, 0, -1024, 1024)                                                                                          \
   /* -- correction learning (S4) --                                                                                  */ \
   P(CorrRepLearn, 0, 0, 2048)            /* reachable repetition below the draw: corrections learn toward the draw, /1024 */ \
   /* -- when the histories learn (B2, B10) --                                                                        */ \
@@ -1800,6 +1872,7 @@
   P(ProbCutAdaptRise, 512, 0, 1024)      /*   the short verification's beta rises by ProbCutAdapt * this / 1024 per ply off (R23) */ \
   /* -- 09/11/2026, known ideas in our form, OFF; SPRT pending --                                                   */ \
   P(ProbCutMiss, 0, 0, 1)                /* a capture the ProbCut searched and found below beta is handed out with the losing captures */ \
+  P(ProbCutFix, 0, 0, 1)                 /* no ProbCut in the excluded node of a singular search (its hash write took the node's own key); the former bit 2 is always on since the audit of 25/11 */ \
   P(ResTrustWon, 0, 0, 1)                /* a reduced search that returns a decided win is not searched again */ \
   P(LmrGives, 0, -4096, 4096)            /* reduction of a move that gives check, 1024ths of a ply off */ \
   P(AspStable, 0, 0, 16)                 /* aspiration delta minus this per iteration with the same best move, up to 7 */ \
