@@ -450,14 +450,18 @@ static inline int ttm_grav(int e)    { return by_exp4(e, TtmGrav0, TtmGrav1, Ttm
 // in the release build on the Xeon (-0.15% cycles in the middlegame, -0.03% in endgames): not kept.
 // (25/11/2026, speed, same values) Every gravity parameter is 1024 in the release: then the test of the gravity is a
 // constant and the general path below is never compiled into the updates.
+// (28/11/2026) The correction gravities left 1024 with the correction-block SPSA (BAKE CORR24), so they are no
+// longer part of the test: the correction updates pass their gravity and take the general path at run time through
+// the grav == 1024 check, while every other table keeps the folded path.
 #ifdef TRIUMV_RELEASE
 static constexpr bool kGravFlat = HlGrav0 == 1024 && HlGrav1 == 1024 && HlGrav2 == 1024 && HlGrav3 == 1024 &&
                                   HlCGrav0 == 1024 && HlCGrav1 == 1024 && HlCGrav2 == 1024 && HlCGrav3 == 1024 &&
-                                  CorrGrav0 == 1024 && CorrGrav1 == 1024 && CorrGrav2 == 1024 && CorrGrav3 == 1024 &&
                                   TtmGrav0 == 1024 && TtmGrav1 == 1024 && TtmGrav2 == 1024 && TtmGrav3 == 1024;
 #else
 static constexpr bool kGravFlat = false;
 #endif
+// kFlat: the folded path of kGravFlat; the correction updates pass false (their gravities are not all 1024).
+template <bool kFlat = kGravFlat>
 static inline void hist_learn(int16_t &e, int bonus, int limit, int grav) {
   const int b = std::clamp(bonus, -limit, limit);
   const int v = e;
@@ -472,7 +476,7 @@ static inline void hist_learn(int16_t &e, int bonus, int limit, int grav) {
   // |result| < |v|(1 - |b|/limit) + |b| + 1 <= 32767 - |b|(32767 - limit)/limit + 1, an integer below 32768; with
   // opposite signs |result| <= max(|v|, |b|). Every writer keeps |v| <= 32767 (the general path clamps, the starting
   // values and the decay between searches stay inside), so the invariant holds. -DTRIUMV_VERIFY_HISTCLAMP checks it.
-  if (kGravFlat || grav == 1024) {
+  if (kFlat || grav == 1024) {
     const int pull = v * (b < 0 ? -b : b) / limit;
 #ifdef TRIUMV_VERIFY_HISTCLAMP
     if (v + b - pull < -32767 || v + b - pull > 32767) {

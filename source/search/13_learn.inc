@@ -110,28 +110,29 @@ struct Learner {
     const int us = td.side, g = corr_grav(ex);
     const U64 phk = corr_phase_key(td), fk = corr_fifty_key(td);
     const U64 kp = td.pawn_key ^ phk ^ fk, km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
-    hist_learn(corr_slot(td, kp, us).pawn, amount * CorrPawnUpd / 128, LIM_CORR, g);
-    hist_learn(corr_slot(td, km, us).minor, amount * CorrMinorUpd / 128, LIM_CORR, g);
-    hist_learn(corr_slot(td, kw, us).np_white, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
-    hist_learn(corr_slot(td, kb, us).np_black, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
+    hist_learn<false>(corr_slot(td, kp, us).pawn, amount * CorrPawnUpd / 128, LIM_CORR, g);
+    hist_learn<false>(corr_slot(td, km, us).minor, amount * CorrMinorUpd / 128, LIM_CORR, g);
+    hist_learn<false>(corr_slot(td, kw, us).np_white, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
+    hist_learn<false>(corr_slot(td, kb, us).np_black, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
     if (move_ok(f[-1].move)) {
       const int to = move_to(f[-1].move), pc = td.piece_on[to];
-      hist_learn((*f[-2].cont_corr)[pc][to], amount * CorrCont2Upd / 128, LIM_CORR, g);
-      hist_learn((*f[-4].cont_corr)[pc][to], amount * CorrCont4Upd / 128, LIM_CORR, g);
+      hist_learn<false>((*f[-2].cont_corr)[pc][to], amount * CorrCont2Upd / 128, LIM_CORR, g);
+      hist_learn<false>((*f[-4].cont_corr)[pc][to], amount * CorrCont4Upd / 128, LIM_CORR, g);
       if (CorrCont6W)
-        hist_learn((*f[-6].cont_corr)[pc][to], amount * CorrCont6Upd / 128, LIM_CORR, g);
+        hist_learn<false>((*f[-6].cont_corr)[pc][to], amount * CorrCont6Upd / 128, LIM_CORR, g);
       if (CorrContOppW)
-        hist_learn((*f[-3].cont_corr)[pc][to], amount * CorrContOppUpd / 128, LIM_CORR, g);
+        hist_learn<false>((*f[-3].cont_corr)[pc][to], amount * CorrContOppUpd / 128, LIM_CORR, g);
       if (CorrContOpp5W)   // the opponent's plan over three moves (24/11/2026, corr_signal in 09_history.inc)
-        hist_learn((*f[-5].cont_corr)[pc][to], amount * CorrContOpp5Upd / 128, LIM_CORR, g);
+        hist_learn<false>((*f[-5].cont_corr)[pc][to], amount * CorrContOpp5Upd / 128, LIM_CORR, g);
       if (CorrContOwnW && move_ok(f[-2].move) && move_ok(f[-4].move)) {   // our own plan (24/11/2026)
         const int a = f[-4].move, b = f[-2].move;
-        hist_learn(td.cont_corr_own[move_piece(a)][move_to(a)][move_piece(b)][move_to(b)], amount * CorrContOwnUpd / 128,
-                   LIM_CORR, g);
+        hist_learn<false>(td.cont_corr_own[move_piece(a)][move_to(a)][move_piece(b)][move_to(b)],
+                          amount * CorrContOwnUpd / 128, LIM_CORR, g);
       }
     }
     if (CorrExpertW)
-      hist_learn(static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][us], amount * CorrExpertUpd / 128, LIM_CORR, g);
+      hist_learn<false>(static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][us],
+                        amount * CorrExpertUpd / 128, LIM_CORR, g);
   }
 
   // Hash-move statistic: how far the hash move can be trusted outside the PV.
@@ -305,7 +306,7 @@ static void on_eval_error(ThreadData &td, NodeFrame *f, const NodeState &n) {
   if (n.net_ok) {   // CorrNetW (09_history.inc): the three cells of the hidden state this node was evaluated with
     const int part = CorrLearnW * amount / 1024 * CorrNetUpd / 128, st = net_stack(td), g = corr_grav(n.expert);
     for (int k = 0; k < 3; k++)
-      hist_learn(corr_net_cell(td, n.net_signs, st, k), part, LIM_CORR, g);
+      hist_learn<false>(corr_net_cell(td, n.net_signs, st, k), part, LIM_CORR, g);
   }
 }
 

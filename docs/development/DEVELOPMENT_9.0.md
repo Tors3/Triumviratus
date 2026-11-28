@@ -174,7 +174,7 @@ positive meaning less reduction:
 | `RootAltLmr` | root moves 2 and 3 of the previous iteration's order | −481 |
 
 SPRT of the vector against all terms at zero, in four parts pooled (10+0.1, UHO openings, [−1, 2]): +1.40 ± 1.93 Elo
-over 30,268 games, LLR +1.76 of 2.94. The author accepted it at 30,000 games without the LLR closing. Bench 302771 →
+over 30,268 games, LLR +1.76 of 2.94; it was accepted at 30,000 games without the LLR closing. Bench 302771 →
 168444 (with the nine terms at zero the bench is 302771 again). The terms stay parameters for later tuning.
 
 ### 2.4 HistGrad removed, 27 November 2026
@@ -183,9 +183,23 @@ over 30,268 games, LLR +1.76 of 2.94. The author accepted it at 30,000 games wit
 ordering scores of the moves involved. A comparison of the learning code with the current reference engines showed it
 as the main extra cost of the updates, and the instruction counters confirmed it: with `HistGradMix` at 0 the Xeon
 (PGO avx512, 6 rounds, identical copy of the base at −0.04% / −0.06%) spent 1.05% fewer cycles per node in the
-middlegame and 1.14% fewer in endgames (instructions −0.41% / −0.87%, branch misses −1.28% / −1.74%). The author
-removed it as a simplification: the updates are those it gave at 0, and the two parameters, the softmax and the
+middlegame and 1.14% fewer in endgames (instructions −0.41% / −0.87%, branch misses −1.28% / −1.74%). It was
+removed as a simplification: the updates are those it gave at 0, and the two parameters, the softmax and the
 ordering scores the node kept for it are gone. Bench 333951 → 356977.
+
+### 2.5 The correction block retuned, 28 November 2026
+
+One SPSA over the 24 levers of the correction histories (9.0 plan s.17): the weights of the pawn, minor-piece,
+non-pawn and continuation tables, their update steps, the learning weight and the caps of the bonus, the bonus of the
+singular multi-cut, the per-expert gravity and the divisor of the correction. 3,000 iterations at 8+0.08 without
+hyper-threading; the vector is the tail mean over the last 750 iterations, rounded, with every lever taken, also
+those that moved little. The largest moves: `CorrPawnW` 15562 → 14426, `CorrMinorW` 9744 → 9165, `CorrSingMul`
+180 → 169, `CorrPawnUpd` 128 → 122, `CorrCont6Upd` 35 → 38; the full list is in the history block of
+`search/01_params.inc`.
+
+The vector was tested by SPRT against the previous values, with the binary and the conditions of the SPSA, and
+adopted with no loss shown. Since the correction gravities are no longer 1024, the release keeps the folded gravity
+path for the other tables only (`kGravFlat`, `search/09_history.inc`). Bench 356977 → 144373.
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 

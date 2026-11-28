@@ -1,5 +1,19 @@
 // search/01_params.inc -- Search parameters and the globals shared with the other units.
 //
+// BAKE CORR24 (28/11/2026, author): the SPSA of the whole correction block (9.0 plan s.17; 24 levers: weights, update
+// steps, learning weight and caps, singular bonus, per-expert gravity, evaluation divisor; 8+0.08 without HT, 3000
+// iterations), every lever at its tail mean over the last 750 iterations, rounded, none left out (author: the levers
+// that moved little are taken too): CorrPawnW 15562->14426, CorrMinorW 9744->9165, CorrNonPawnW 10452->10700,
+// CorrNpSideW 0->234, CorrContW 7220->7216, CorrCont6W 5776->5995, CorrContOppW 8000->7970, CorrNoMoveW
+// 80695->79078, CorrPawnUpd 128->122, CorrNonPawnUpd 186->182, CorrCont6Upd 35->38, CorrContOppUpd 70->68,
+// CorrLearnW 1061->1060, CorrBonusMaxHi 256->253, CorrBonusMaxLo 256->259, CorrSingMul 180->169, CorrGrav0-3
+// 1024->1025/1028/1033/1026, CorrEvalDiv 131072->131736; CorrMinorUpd, CorrCont2Upd and CorrCont4Upd stay at
+// 150/130/70. SPRT of the vector against the previous values, same binary and conditions as the SPSA (UHO 8 moves
+// with adjudication, [-1, 2]): +0.81 +- 1.80 / 35,016 (socket 0 +0.32, socket 1 +1.30), LLR +1.00, closed at the
+// author's cap of 35,000 games and adopted with no loss shown. The correction gravities are no longer 1024, so they
+// left the folded-gravity test of the release (kGravFlat, 09_history.inc): the correction updates take the general
+// path, the other tables keep the folded one.
+//
 // R23 CLEANUP (04/11/2026, author, after the analysis docs/audit_8.1/R23_ANALISI_R19_2026-11-04.md): eleven R19 levers
 // that lost or stayed flat and are not worth a retry were removed with their code (all were off, bench unchanged):
 // PriorCutPvOnly, NmpHashCapt, NmpHashBound, NmpSingGuard, CorrSignKey, CorrBadCapt, SingNonCut, BnfpQuiet, DrawSpread,
@@ -405,7 +419,7 @@
   P(HeMain0, 1024, 256, 2048)   P(HeMain1, 1024, 256, 2048)   P(HeMain2, 1024, 256, 2048)   P(HeMain3, 1024, 256, 2048)   \
   P(HeCont0, 1024, 0, 2048)     P(HeCont1, 1024, 0, 2048)     P(HeCont2, 1024, 0, 2048)     P(HeCont3, 1024, 0, 2048)     \
   P(EvPen0, 1024, 256, 2048)    P(EvPen1, 1024, 256, 2048)    P(EvPen2, 1024, 256, 2048)    P(EvPen3, 1024, 256, 2048)    \
-  P(CorrGrav0, 1024, 768, 1536) P(CorrGrav1, 1024, 768, 1536) P(CorrGrav2, 1024, 768, 1536) P(CorrGrav3, 1024, 768, 1536) \
+  P(CorrGrav0, 1025, 768, 1536) P(CorrGrav1, 1028, 768, 1536) P(CorrGrav2, 1033, 768, 1536) P(CorrGrav3, 1026, 768, 1536) \
   /* I. CorrGain weight of the correction in the evaluation (/1024); CorrDepthQ quadratic depth term of its      */ \
   /*    reward, d + q*d*d/64 (0 = linear).                                                                       */ \
   P(CorrGain0, 1024, 256, 2048) P(CorrGain1, 1024, 256, 2048) P(CorrGain2, 1024, 256, 2048) P(CorrGain3, 1024, 256, 2048) \
@@ -754,27 +768,27 @@
   P(QsMatMode, 0, 0, 1)                                                                                   \
   P(QsSeeFutW, 1024, 512, 1536)                                                                           \
   /* correction history */                                                                                \
-  P(CorrPawnW, 15562, 0, 40000)                                                                           \
-  P(CorrMinorW, 9744, 0, 40000)                                                                           \
-  P(CorrNonPawnW, 10452, 0, 40000)                                                                        \
+  P(CorrPawnW, 14426, 0, 40000)                                                                           \
+  P(CorrMinorW, 9165, 0, 40000)                                                                           \
+  P(CorrNonPawnW, 10700, 0, 40000)                                                                        \
   /* Correction combination in our form (27/10/2026, docs/audit_8.1/R9; 09_history.inc corr_signal): the non-pawn  */ \
   /* tables of the two colours weigh CorrNonPawnW * (own + opp) + CorrNpSideW * (own - opp), own = side to move.    */ \
   /* Neutral 0 = one weight for both (the old sum, bench unchanged); the SPSA (block Q) moves it.                   */ \
-  P(CorrNpSideW, 0, -10000, 10000)                                                                        \
-  P(CorrContW, 7220, 0, 30000)                                                                            \
+  P(CorrNpSideW, 234, -10000, 10000)                                                                      \
+  P(CorrContW, 7216, 0, 30000)                                                                            \
   P(CorrMinorUpd, 150, 0, 400)           /* /128 */                                                       \
-  P(CorrNonPawnUpd, 186, 0, 400)                                                                          \
+  P(CorrNonPawnUpd, 182, 0, 400)                                                                          \
   /* Corrections, proposals of the report docs/audit_8.0/N_CORREZIONI.md (06/10/2026); off = tree unchanged */ \
-  P(CorrCont6W, 5776, 0, 30000)          /* continuation also with our move at -6 (0 = off)               */ \
+  P(CorrCont6W, 5995, 0, 30000)         /* continuation also with our move at -6 (0 = off)               */ \
                                          /* 02/11: on with the other weights rebalanced (BAKE CORR6)      */ \
-  P(CorrCont6Upd, 35, 0, 256)            /* step of the continuation at -6, /128 */                       \
-  P(CorrContOppW, 8000, 0, 30000)        /* user's idea (06/10): continuation with the opponent's PLAN, the */ \
+  P(CorrCont6Upd, 38, 0, 256)           /* step of the continuation at -6, /128 */                       \
+  P(CorrContOppW, 7970, 0, 30000)       /* user's idea (06/10): continuation with the opponent's PLAN, the */ \
                                          /* pair (their move at -3, their move at -1); 0 = off           */ \
                                          /* 8.0: =4011 at 12+0.12 -5.15 +- 12.68 / 742, =8000 at 8+0.08     */ \
                                          /* -4.81 +- 8.67 / 1,806 (off). BAKE 24/11/2026 at 8000 on the 9.0 */ \
                                          /* tree with Lex: +2.70 +- 2.15 / 24,698 (UHO 8+0.08, [-1, 2], H1); */ \
                                          /* a weight, kept as a parameter for the SPSA of the corrections   */ \
-  P(CorrContOppUpd, 70, 0, 256)          /* step of the opponent continuation, /128 */                    \
+  P(CorrContOppUpd, 68, 0, 256)         /* step of the opponent continuation, /128 */                    \
   /* 24/11/2026, the plan as a memory of the corrections (docs/PIANO_9.0_RETE_FISSATA s.14; the author's line after  */ \
   /* CorrContOppW on Lex); OFF at 0, tree unchanged:                                                                  */ \
   P(CorrContOpp5W, 0, 0, 30000)          /* the opponent's plan over three moves: their move at -5 with the one at */ \
@@ -821,21 +835,21 @@
   P(CorrExpertUpd, 128, 0, 400)          /* step of the per-expert table, /128 */                         \
   P(CorrExpertBands, 4, 2, 4)            /* 4 = one expert per band; 2 = two bands (<=15 / >=16 pieces) */ \
   /* Constants of the correction update, formerly hard-coded: now levers for the SPSA CORR1 (report        \
-     N_CORREZIONI 4.3). The defaults are the old values: identical tree. */                                \
-  P(CorrPawnUpd, 128, 32, 256)           /* step of the pawn table, /128 */                               \
+     N_CORREZIONI 4.3). Defaults from the SPSA of the correction block (BAKE CORR24, 28/11/2026). */         \
+  P(CorrPawnUpd, 122, 32, 256)           /* step of the pawn table, /128 */                               \
   P(CorrCont2Upd, 130, 0, 256)           /* step of the continuation at -2, /128 */                       \
   P(CorrCont4Upd, 70, 0, 256)            /* step of the continuation at -4, /128 */                       \
   P(CorrBonusHi, 12, 4, 32)              /* bonus per depth when there is a better move, /128 */          \
   P(CorrBonusLo, 18, 4, 40)              /* bonus per depth on a fail low, /128 */                        \
-  P(CorrBonusMaxHi, 256, 64, 600)        /* cap of the positive bonus */                                  \
-  P(CorrBonusMaxLo, 256, 64, 600)        /* cap of the negative bonus */                                  \
-  P(CorrSingMul, 180, 0, 600)            /* bonus of the singular multi-cut per depth, /1024 */           \
+  P(CorrBonusMaxHi, 253, 64, 600)        /* cap of the positive bonus */                                  \
+  P(CorrBonusMaxLo, 259, 64, 600)        /* cap of the negative bonus */                                  \
+  P(CorrSingMul, 169, 0, 600)           /* bonus of the singular multi-cut per depth, /1024 */           \
   P(SingCorrDiv, 186725, 50000, 800000)  /* |signal| in the double/triple margins of the singular */      \
   /* 08/10/2026: the continuation term after the null move, formerly the constant 64049, is a lever. It serves the \
      SPSA CORR1: adding CorrCont6W the total correction grows (here it also enters RFP, LMR and the singular      \
      margins), so the weights must be rebalanced together and not one at a time as in the trial of 06/10.         \
      The SPSA searches the values together. */              \
-  P(CorrNoMoveW, 80695, 0, 200000)       /* continuation term after the null move */                      \
+  P(CorrNoMoveW, 79078, 0, 200000)      /* continuation term after the null move */                      \
   /* our techniques on top of the new search (04/10/2026), off = tree unchanged */                        \
   /* LEAN (28/10/2026 night, SPRT lean vs base 6+0.06 noHT [-1, 2]: +4.21 +- 2.79 over 15,194 games, H1, both     \
      sockets positive; the terms never passed an SPRT alone: KingShield -1.57, OutpostOrder +0.21, trio +0.39 on    \
@@ -1190,7 +1204,7 @@
   P(PrLate0, 9, 2, 30)     P(PrLate1, 9, 2, 30)     P(PrLate2, 9, 2, 30)     P(PrLate3, 9, 2, 30)                 \
   P(PrGain0, 1024, 256, 2048) P(PrGain1, 1024, 256, 2048) P(PrGain2, 1024, 256, 2048) P(PrGain3, 1024, 256, 2048) \
   P(PrCapt0, 892, 0, 3000) P(PrCapt1, 892, 0, 3000) P(PrCapt2, 892, 0, 3000) P(PrCapt3, 892, 0, 3000)             \
-  P(CorrLearnW, 1061, 0, 3000)           /* /1024: weight of the correction update at the end of the node  */ \
+  P(CorrLearnW, 1060, 0, 3000)          /* /1024: weight of the correction update at the end of the node  */ \
   /* Quiet-history pruning, divisor per depth 1..16 (13_search.inc make_hist_div, prune_quiet): our parabola       */ \
   /*  HistDivMid + HistDivCurve*(d-8)^2/64 + HistDivSlope*(d-8)/8, times (1024 + HistDivScale + HistDivTilt*(d-8))   */ \
   /*  /1024, clamped to [256, 8192]. Adopted with the P2 bake of 01/11/2026 (HistDivForm 1); the inherited 16-entry  */ \
@@ -1731,7 +1745,7 @@
   P(HistLimPawn, 8192, 2048, 16384)      /* limit of the pawn history (LIM_PAWN)                             */ \
   P(HistLimTtMove, 8192, 2048, 16384)    /* limit of the hash-move history (LIM_TTMOVE)                      */ \
   P(HistLimCorr, 1024, 256, 4096)        /* limit of the correction histories (LIM_CORR)                     */ \
-  P(CorrEvalDiv, 131072, 65536, 262144)  /* correction signal per evaluation unit: one scale for all Corr*W  */ \
+  P(CorrEvalDiv, 131736, 65536, 262144) /* correction signal per evaluation unit: one scale for all Corr*W  */ \
   P(HistInitQuiet, -5, -64, 0)           /* starting values of the tables at a new game: quiet history,      */ \
   P(HistInitCapt, -742, -2000, 0)        /*   capture history,                                               */ \
   P(HistInitFollow, -586, -2000, 0)      /*   continuation histories,                                        */ \
