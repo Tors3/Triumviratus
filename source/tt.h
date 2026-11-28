@@ -143,9 +143,9 @@ extern bool g_tt_twolevel;
 // TTMove24 (UCI "TTMove24", default ON) - ablation of FIX P0.1: when OFF the
 // store truncates the move to 21 bits as in 3.7 (the double/ep/castling flags are lost
 // again). Defined in threads.cpp.
-// P1.10a (UCI "TTAgeRefresh", default ON) - a probe hit refreshes the age
-// of the entry: HOT positions written in old searches are no longer
-// evicted for age (SF does the same). Defined in threads.cpp.
+// TtAgeRefresh (parameter of 01_params.inc, default OFF since 8.0) - a probe hit refreshes
+// the age of the entry: positions written in old searches and still read are no longer
+// evicted for age. Defined in search/01_params.inc.
 #ifdef TRIUMV_RELEASE
 // Release (06/10/2026): no option changes them, so constants the compiler folds into store_tt/probe.
 // The values are the defaults of threads.cpp (01_params.inc).

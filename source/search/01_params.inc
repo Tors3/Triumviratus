@@ -1763,6 +1763,11 @@
   P(TtKeepMargin, 3, 0, 8)               /* the old entry stays when deeper by more than this (0 = always write) */ \
   P(TtKeepPv, 2, 0, 6)                   /*   plus this on PV entries                                        */ \
   P(TtAgeWeight, 8, 1, 16)               /* victim value = depth - this * age                                */ \
+  /* TtAgeRefresh (28/11/2026, OFF, from the retry list): a probe hit on an entry of an older search gives it the     */ \
+  /* current age, so the entries a search keeps reading are not evicted for age. Once an option (TTAgeRefresh, on):   */ \
+  /* off against on -0.30 +- 5.62 / 3,440 at 20+0.2, Hash 256, with the 2-way table of September; never tried on the  */ \
+  /* 4-way table. It acts only on a full table, so it is tested with a small hash.                                    */ \
+  P(TtAgeRefresh, 0, 0, 1)                                                                                \
   /* ============================================================================================================ */ \
   /* R19 TECHNIQUES (03/11/2026, author: "le voglio tutte"; docs/audit_8.1/R19_TECNICHE_NUOVE_2026-10-29.md, test   */ \
   /*  order in docs/audit_8.1/R22_PROVE_R19_2026-11-03.md). Known ideas of other engines, written from scratch in   */ \
@@ -2061,7 +2066,7 @@ bool      g_tt_move_keep  = true; // without a new move the old one is kept
 // The copies start from the parameter's default (06/10/2026: with SeePinned baked at 1 the copy stayed at 0 until a
 // setoption arrived, and the SEE stayed off: bench 222624 instead of 507070).
 int       g_see_pinned    = SeePinned;            // copy of SeePinned for see.cpp (see td_see_ge)
-bool      g_tt_age_refresh = false;
+bool      g_tt_age_refresh = TtAgeRefresh != 0;   // copy of TtAgeRefresh for tt.h
 bool      g_see_fix       = true;
 // --- C2 piece values (agent SEE) --- (21/10/2026): copies for see.cpp, from the parameter defaults, synced at setoption.
 int       g_see_val[12]   = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
@@ -2115,7 +2120,8 @@ static_assert(PawnIsoAdj == see_pawn_adj[0] && PawnDblAdj == see_pawn_adj[1] && 
                   PawnSupAdj == 0 && PawnPassAdj == 0 && PawnR7Adj == 0,
               "see.h freezes the pawn-structure corrections (and g_pawn_adj_on = false) in the release");
 // Release: tt.h holds these copies as constants; they must equal the parameters.
-static_assert(TtKeepMargin == g_tt_keep_margin && TtKeepPv == g_tt_keep_pv && TtAgeWeight == g_tt_age_weight,
+static_assert(TtKeepMargin == g_tt_keep_margin && TtKeepPv == g_tt_keep_pv && TtAgeWeight == g_tt_age_weight &&
+                  (TtAgeRefresh != 0) == g_tt_age_refresh,
               "tt.h freezes the hash-table copies in the release");
 #endif
 bool      g_large_pages   = true;
@@ -2202,6 +2208,7 @@ bool set_search_param(const char* name, int value) {
     g_tt_keep_margin = TtKeepMargin;
     g_tt_keep_pv = TtKeepPv;
     g_tt_age_weight = TtAgeWeight;
+    g_tt_age_refresh = TtAgeRefresh != 0;
     see_values_sync();   // piece values: SeeVal* and C2Val*
     param_tables_refresh();
   };
