@@ -932,7 +932,11 @@
      not be attacked by lower-valued pieces and the exchange on the square must not lose material (SEE >= 0). The     \
      SPRT of the trio (08/10, +0.39 +- 5.42) was with 0. */                                                           \
   P(AttackSafeSee, 1, 0, 1)                                                                               \
-  P(PassedPush, 0, 0, 40000)                /* passed pawn advancing to a square that does not lose material */ \
+  /* AttackUp (29/11/2026, the author's variant of AttackOrder, plan s.10.2; 0 = off): a knight or a bishop that     \
+     attacks an enemy rook or queen earns the AttackOrder bonus also from a square that is not safe, without the     \
+     exchange test. Acts only with AttackOrder on. */                                                               \
+  P(AttackUp, 0, 0, 1)                                                                                    \
+  P(PassedPush, 0, 0, 40000)              /* passed pawn advancing to a square that does not lose material */ \
   P(PassedPushRank, 6, 4, 7)             /* ...from the (relative) rank PassedPushRank up                  */ \
   P(OutpostOrderB, 0, 0, 40000)             /* bishop on an outpost (same mask as the knights)                */ \
   P(PromoOrder, 2412, 0, 40000)             /* queen promotion, added to the score of the tactical moves       */ \
@@ -1116,7 +1120,8 @@
        cycles. Reports docs/audit_8.0/Z1_CONFINI_ESPERTI_CALIBRAZIONE.md, Z2_BLEND_COSTO.md,                          \
        BLEND_ESPERTI_CHIUSURA.md; code in _backup/Triumviratus_8.0_pre_rimozione_blend_2026-10-11. */                  \
   /* CorrPhase (BAKE 06/10/2026, see the header; idea 9, pawn/minor corrections separate per expert): option       */ \
-  /*     retired on 28/10/2026, the separation is fixed code (corr_phase_key, 09_history.inc).                     */ \
+  /*     retired on 28/10/2026 and re-exposed on 29/11/2026 for its reconfirmation (plan s.15.3; 0 = no salt).      */ \
+  P(CorrPhase, 1, 0, 1)                                                                                    \
   /* CorrPhaseQueen (17/10/2026, off = old tables): with CorrPhase on, eight regimes (piece band x queens on the  */ \
   /* board) instead of four; same tables, different key (09_history.inc, corr_phase_key). Own SPRT before use.    */ \
   P(CorrPhaseQueen, 0, 0, 1)                                                                               \
@@ -1131,7 +1136,11 @@
   /* the promotion gain (see_holds in 11_queue.inc, see.cpp). SPRT on endgames at 8+0.08, non-regression.          */ \
   /* HashQsDepth, NullFiftyKeep, EvalRefadeBridge: baked on 06/10 (see the header) and retired as options the same  \
      evening (fixed code in 12_quiesce.inc and 09_history.inc). SeePinned stays an option (CorrPhase retired 28/10), \
-     candidate for an ablation at long TCs. */                                                                     \
+     candidate for an ablation at long TCs. NullFiftyKeep and EvalRefadeBridge re-exposed on 29/11/2026 for their    \
+     reconfirmation (plan s.15.3; 0 = the old rule), as RepCycleOther (the cycle filter, 10_order.inc). */            \
+  P(NullFiftyKeep, 1, 0, 1)                                                                                \
+  P(EvalRefadeBridge, 1, 0, 1)                                                                             \
+  P(RepCycleOther, 1, 0, 1)                                                                                \
   /* "Long time" ramp (05/10/2026): the selectivity levers move from the RW1 value (tuned at 20+0.2, root ~15)        \
      to the value of the SPSA LTC1 (40+0.4, root ~17) according to the root depth: weight 0 up to LtKnee, 1 from       \
      LtKnee + LtSpan up, with no extrapolation beyond. The Lt are offsets from the base value: at 0 identical tree,   \
@@ -1878,7 +1887,7 @@
   P(HistFlat, 0, -4096, 4096)            /* S4: history-pruning threshold deeper by this when |imp| < 30           */ \
   P(RfpPk, 0, -1024, 1024)               /* S5: reverse-futility margin minus this * min(|pawn-king effect|, 400) / 256 */ \
   /* -- known ideas of 2026, written in our form (23/11/2026; all 0 = off, identical tree; SPRT or SPSA pending) --   */ \
-  P(CorrRepLearnQs, 0, 0, 2048)          /* R1: CorrRepLearn in the quiescence search too (a one-ply lesson), /1024 */ \
+  P(CorrRepLearnQs, 0, 0, 2048)          /* R1: CorrRepLearn in the quiescence search too (a one-ply lesson), /1024; since 29/11 only the nodes that evaluate anyway */ \
   P(CorrRefresh, 0, 0, 1)                /* R4: the end-of-node lesson reads the corrections as they are now     */ \
   P(EvasKeep, 1, 0, 1)                   /* R3: in check no move is skipped by the move gates (baked at 1, 24/11) */ \
   P(QsTtQuiet, 0, 0, 1)                  /* R8: a quiet hash move (not an upper bound) is searched in quiescence  */ \

@@ -840,6 +840,7 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   // the king) of a higher class (pawn < knight = bishop < rook < queen), or of the same or lower class but undefended.
   // The squares are found backwards, from the target's attacks (pawn: those of an enemy pawn).
   U64 attack_to[6] = {0, 0, 0, 0, 0, 0};
+  U64 attack_up[6] = {0, 0, 0, 0, 0, 0};   // AttackUp: minor piece on a major one, any square, no exchange test
   if (AttackOrder || AttackOrderQ) {
     const U64 safe = ~q.opp_att;
     const U64 minors = eN | eB;
@@ -861,6 +862,7 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
       sl_r[nsl] = r;
       sl_slot[sq] = (unsigned char)nsl++;
     }
+    const U64 up_b = aa_b;   // AttackUp (below): the bishop's squares on the enemy rooks and queens, from any square
     // Second pass. Targets: of the bishop er|eq|(minors&safe), of the rook eq|((minors|er)&safe), of the queen
     // (minors|er)&safe, of the knight as the bishop, of the pawn minors|er|eq. The parts without `safe` are already in
     // aa_b and aa_r; safe bishops and rooks reuse their first-pass attacks; safe knights (0-2) are the only targets that
@@ -915,6 +917,13 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     // AttackSafeSee 0: target square not attacked by any enemy piece. 1: not attacked by pieces of lower value
     // (lesser[]), and the exchange on the square is checked move by move with the SEE (below).
     for (int k = P; k <= Q; k++) attack_to[k] &= AttackSafeSee ? ~lesser[k] : safe;
+    // AttackUp (29/11/2026, the author's variant, 01_params.inc): a knight or a bishop that attacks an enemy rook or
+    // queen earns the bonus also from a square that is not safe, with no exchange test: the major piece has to move
+    // whatever the minor piece's fate, so the attack from below gains a tempo where the safe-square rule saw a loss.
+    if (AttackOrder && AttackUp) {
+      attack_up[N] = knight_fill(eR | eQ);
+      attack_up[B] = up_b;
+    }
   }
   const int attack_bonus[6] = {atk_v, atk_v, atk_v, atk_v, atkq_v, 0};
 
@@ -1039,7 +1048,7 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     int *const vs = sc;
 #endif
     U64 kn_to[6];   // target squares where a chess-knowledge term can apply, per piece type
-    for (int k = P; k <= K; k++) kn_to[k] = attack_to[k];
+    for (int k = P; k <= K; k++) kn_to[k] = attack_to[k] | attack_up[k];
     kn_to[N] |= outpost;
     kn_to[B] |= outpost;
     kn_to[P] |= passed_to;
@@ -1070,7 +1079,8 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
           s += op_v;
         if (pt == B && (outpost >> to & 1))
           s += opb_v;
-        if ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0)))
+        if ((attack_up[pt] >> to & 1) ||
+            ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0))))
           s += attack_bonus[pt];
         if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
           s += pass_v;
@@ -1126,7 +1136,8 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
       s += op_v;
     if (pt == B && (outpost >> to & 1))
       s += opb_v;
-    if ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0)))
+    if ((attack_up[pt] >> to & 1) ||
+        ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0))))
       s += attack_bonus[pt];
     if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
       s += pass_v;

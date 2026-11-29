@@ -76,8 +76,9 @@ static inline int eval_unfade(int v, int fifty) {
 static inline int eval_refade(int v, int fifty) {
   if (fifty > 100) fifty = 100;
   // The same truncation as the bridge (nn_scale, nn_finalize: v - v*f/199), so the same position has the same value
-  // fresh, from the cache or from the hash (05/10/2026; before, v * (199 - fifty) / 199).
-  return v - v * fifty / 199;
+  // fresh, from the cache or from the hash (05/10/2026; before, v * (199 - fifty) / 199). EvalRefadeBridge 0
+  // (re-exposed 29/11/2026 for its reconfirmation): the old formula.
+  return EvalRefadeBridge ? v - v * fifty / 199 : v * (199 - fifty) / 199;
 }
 
 // Expert of the network (material band) by number of pieces: <= 9, 10-15, 16-23, >= 24, the bands of the network's
@@ -624,6 +625,8 @@ static inline U64 c2_corr_salt(const ThreadData &td) {
 static inline U64 corr_phase_key(const ThreadData &td) {
   if (CorrC2Key)
     return c2_corr_salt(td);
+  if (!CorrPhase)   // CorrPhase 0 (re-exposed 29/11/2026 for its reconfirmation): one table for every band, no salt
+    return 0;
   // C2Cells 1: the key of the cell's slot (four keys, as with the piece bands: a piece count inside that band selects it
   // from the same table); 2: one key per cell (32). 26/10: with 2 the tables lost -21.3 +- 16.8 over 458 games at 60k
   // nodes (each cell's corrections learn from an eighth of the data), stopped for the test of 1.

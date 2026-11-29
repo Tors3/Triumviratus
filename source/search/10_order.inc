@@ -264,7 +264,7 @@ __attribute__((noinline)) static bool td_upcoming_repetition_slow(ThreadData &td
   for (int back = 3; back <= window; back += 2) {
     const U64 older = hist[-(back - 1)];
     theirs ^= hist[-(back - 2)] ^ older ^ side_key;
-    if (theirs)
+    if (theirs && RepCycleOther)   // RepCycleOther 0 (re-exposed 29/11/2026 for its reconfirmation): no filter
       continue;
     const int mv = rev_move_of(now ^ older);
     if (mv < 0)

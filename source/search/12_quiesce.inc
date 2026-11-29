@@ -356,7 +356,9 @@ static inline void step_in_null(ThreadData &td, NodeFrame *f, NullUndo &u) {
   td.enpassant = no_sq;
   td.hash_key ^= side_key;
   td.side ^= 1;
-  // The null move does not advance the fifty-move counter (05/10/2026).
+  // The null move does not advance the fifty-move counter (05/10/2026). NullFiftyKeep 0 (re-exposed 29/11/2026 for its
+  // reconfirmation): the old rule, the counter goes up by one; step_out_null restores it either way.
+  td.fifty += !NullFiftyKeep;
   td.plies_from_null = 0;
   // The network records nothing: no piece moves, and the accumulators do not depend on the side to move.
   f->move = NULL_MOVE;
@@ -665,16 +667,12 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
   if (alpha < contempt(td) && td_upcoming_repetition(td)) {   // a repetition is in reach: the draw is a floor
     rep_seen = true;
     alpha = draw_score(td);
-    if (alpha >= beta) {
-      // CorrRepLearnQs (R1, 23/11/2026, OFF): CorrRepLearn of the main search, here with a lesson of one ply. The node
-      // closes before its evaluation, so the evaluation is made for the lesson only, with the lever on.
-      if (CorrRepLearnQs && !f->in_check) {
-        f->static_eval = corrected_eval(static_evaluate(td), corr_signal(td, f));
-        if (f->static_eval < contempt(td))
-          qs_learn_toward(td, f, contempt(td), CorrRepLearnQs);
-      }
+    // CorrRepLearnQs (R1, 23/11/2026, OFF): CorrRepLearn of the main search, here with a lesson of one ply. Since
+    // 29/11/2026 a node that closes here learns nothing: in the first form it made a network evaluation for the lesson
+    // alone (512 together with CorrRepLearn 512: -2.80 +- 2.89 / 4,224, stopped), the cost of a whole evaluation at
+    // nodes that otherwise cost almost nothing. Only the nodes that go on and evaluate anyway learn (below).
+    if (alpha >= beta)
       return alpha;
-    }
   }
   if (pv && td.sel_depth < td.ply + 1)
     td.sel_depth = td.ply + 1;
