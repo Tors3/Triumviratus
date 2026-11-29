@@ -5,6 +5,13 @@
 // TRIUMV_SEARCH_CC, the System V convention of the recursive search functions: defined in 09_history.inc (since
 // 25/11/2026 the evaluation path uses it too).
 
+// The stop test of the search (29/11/2026): the global stop flag, or the node cap of a RootBudget scan on this thread
+// (td.rb_cap, 14_deepen.inc root_budget; 0 outside a capped scan). The cap stops only the main thread's scan, the other
+// threads go on. With RootBudget 0 (the release default) the second test compiles away.
+static inline bool search_stopped(const ThreadData &td) {
+  return stop_threads.load(std::memory_order_relaxed) || (RootBudget && td.rb_cap && td.nodes >= td.rb_cap);
+}
+
 // ============================================================================
 // HASH TABLE: reading and writing in the units and conventions of the search
 // The depth is stored shifted by 3: -1 = quiescence, -2 = evaluation only, -3 = empty.
@@ -823,7 +830,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
         f[1].in_check = true;
         const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv, false);
         step_out(td, qm, u);
-        if (stop_threads.load(std::memory_order_relaxed))
+        if (search_stopped(td))
           return 0;
         if (value > best) {
           best = value;

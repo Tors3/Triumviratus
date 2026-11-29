@@ -321,6 +321,35 @@
   P(SacScanChecks, PSV(1, 0), 0, 1)      /* only the sacrifices that give check (Pos Solver: all)           */ \
   P(SacScanVerify, 1, 0, 1)              /* a non-mating sacrifice is promoted only after a full-depth search */ \
   P(SacScanFlights, PSV(1, 8), 0, 8)     /* only if the opponent king has at most this many safe squares     */ \
+  /* RootBudget (24/11/2026, the author's request; root_budget in 14_deepen.inc): after each iteration from RbFrom   */ \
+  /* the main thread gives some root moves a search of their own, full window, RbRed plies shallower, chosen by a   */ \
+  /* bandit score (prior of the move + its last own result + an exploration bonus), while the scans take at most   */ \
+  /* RbPct % of the thread's nodes and RbMaxScans per iteration. Off (0) = the old search.                          */ \
+  P(RootBudget, 0, 0, 1)                                                                                  \
+  P(RbFrom, 8, 1, 64)                    /* first iteration with scans                                         */ \
+  P(RbPct, 8, 1, 100)                    /* the scans take at most this % of the thread's nodes                */ \
+  P(RbRed, 2, 0, 16)                     /* plies below the iteration for a scan                               */ \
+  P(RbMaxScans, 6, 1, 32)                /* scans per iteration                                                */ \
+  P(RbChk, 300, 0, 4000)                 /* prior, units: the move gives check                                 */ \
+  P(RbSac, 200, 0, 4000)                 /* prior: its static exchange loses (a sacrifice)                     */ \
+  P(RbCapt, 100, 0, 4000)                /* prior: a capture or a promotion                                    */ \
+  P(RbRank, 8, 0, 400)                   /* prior: minus this per place behind in the root order               */ \
+  P(RbExplore, 200, 0, 4000)             /* exploration: this x sqrt(ln(2 + all scans) / (1 + own scans))      */ \
+  P(RbGapCap, 600, 0, 8000)              /* a scanned move's deficit to the best line counts at most this      */ \
+  P(RbMargin, 100, 0, 2000)              /* a non-mating move must beat the best line by this to be promoted   */ \
+  P(RbQuiet, 0, 0, 1)                    /* also the quiet moves (0: only checks, sacrifices, captures)        */ \
+  P(RbFrozen, 0, 0, 1)                   /* the scans do not teach the histories and the corrections (1 loses the mate in 10: the scans need what they learn) */ \
+  P(RbDrawCp, 10, 0, 1000)               /* a best line within this many printed cp of 0 counts as level       */ \
+  P(RbDrawPct, 30, 1, 100)               /* the budget of the scans where the best line is level               */ \
+  P(RbOnlyChkSac, 0, 0, 1)               /* only the sacrifices that give check (the moves of the mate in 10)  */ \
+  P(RbFlights, 8, 0, 8)                  /* only against a king with at most this many safe squares (8 = any)  */ \
+  P(RbDebug, 0, 0, 1)                    /* study: one info string per scan (depth, move, nodes, share)       */ \
+  /* RbScanCap (29/11/2026, plan s.9): a real cap per scan. In form 4 one scan took 77% of a search's nodes: the     */ \
+  /* estimate of its cost (twice the last scan) fails when a sacrifice opens a deep line. With RbScanCap > 0 a scan    */ \
+  /* stops after RbScanCap % of the thread's nodes counted before it, and never past the budget left to the scans of   */ \
+  /* the search (RbPct / RbDrawPct); a stopped scan counts as not exact. Main thread only, the other threads go on.   */ \
+  /* 0 = no cap (the form of 24/11).                                                                                 */ \
+  P(RbScanCap, 0, 0, 100)                                                                                 \
   /* BLOCK 5 - threads, lazy SMP (15_threads.inc, 14_deepen.inc). Defaults give the old behaviour.              */ \
   /*   SmpVoteBase, SmpVoteScore  share of a thread in the final vote: (score - lowest + base) x weight / 1024   */ \
   /*   SmpVoteDepth               ours, off: support added per completed ply                                     */ \

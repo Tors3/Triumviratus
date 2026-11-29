@@ -247,6 +247,8 @@ static void reset_root_lines(ThreadData &td, const int *list, int n) {
     rl.lower = rl.upper = rl.prev_exact = false;
     rl.sel_depth = 0;
     rl.effort = 0;
+    rl.rb_depth = rl.rb_visits = 0;
+    rl.rb_score = -infinity;
   }
 }
 

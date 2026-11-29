@@ -629,6 +629,165 @@ static bool sac_scan(ThreadData &td, NodeFrame *root, int from, int &spent_ms, i
   return false;
 }
 
+// RootBudget (24/11/2026, the author's request: "budget della radice"). The root moves after the best line are searched
+// with the window of the best line, as a test "is this move better?": a null window at the best score. Under such a
+// window every node below a sacrifice is far below alpha, and the pruning rules (razoring, reverse futility, futility,
+// move count) cut the quiet moves that carry the attack: the mate in 10 of sac_scan above stays 0.00 for any depth.
+// SacScan answers with a fixed rule (checking sacrifices against a boxed king). RootBudget is the general form: after
+// each completed iteration the main thread gives some root moves a search of their own, with the full window (their
+// nodes are PV nodes, so the window does not prune their follow-up), RbRed plies below the iteration. The moves are
+// chosen as in a bandit: a move's score is
+//   prior (RbChk if it gives check, RbSac if its static exchange loses, RbCapt for a capture or a promotion, minus
+//          RbRank per place behind in the root order)
+//   - its deficit to the best line in its last own search (at most RbGapCap; none before its first search)
+//   + RbExplore x sqrt(ln(2 + all scans) / (1 + its own scans))
+// so the forcing moves come first, a move refuted by its own search drops, and the moves never looked at in their own
+// right get their turn. At most RbMaxScans moves per iteration, each at most once per depth, while the scans of the
+// whole search stay within RbPct % of the thread's nodes (counted in nodes, not in time: the bench stays
+// deterministic). A move that beats the best line with an exact score is searched again at the full depth unless its
+// score is a mate, and goes to the head of the list only if it still beats it; otherwise the list and its lines are
+// restored and only the hash entries of the scans remain. Returns true when a move was promoted.
+template <bool AN>
+static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, int &visits, U64 &last_cost) {
+  const int best = td.root[0].score;
+  if (RbDebug) {
+    printf("info string rbenter iter %d best %d upper %d lower %d from %d count %d spent %llu nodes %llu last %llu\n",
+           td.root_depth, best, (int)td.root[0].upper, (int)td.root[0].lower, from, td.root_count,
+           (unsigned long long)spent, (unsigned long long)td.nodes, (unsigned long long)last_cost);
+    fflush(stdout);
+  }
+  if (best == -infinity || td.root[0].upper || td.root[0].lower || best >= MATE_FLOOR || from >= td.root_count)
+    return false;
+  // RbFlights (24/11/2026, the gate of SacScanFlights): only against a king with at most RbFlights safe squares (empty
+  // or holding one of our pieces, and not attacked by us). On 120 positions of our games the checking sacrifices were
+  // there in 49 searches and took 11% of the nodes (-0.47 plies); the king of the mate in 10 has none.
+  if (RbFlights < 8) {
+    const int us = td.side, them = us ^ 1;
+    const int ksq = get_ls1b_index(td.bitboards[them == white ? K : k]);
+    int safe = 0;
+    for (U64 b = king_attacks[ksq] & ~td.occupancies[them]; b; b &= b - 1)
+      safe += !td_is_square_attacked(td, get_ls1b_index(b), us);
+    if (safe > RbFlights)
+      return false;
+  }
+  const int depth = std::max(1, td.root_depth - (int)RbRed);
+  MoveSafety s;
+  s.ready = false;
+  for (int scan = 0; scan < RbMaxScans; scan++) {
+    if (stop_threads.load(std::memory_order_relaxed))
+      return false;
+    // The budget, with the next scan's cost estimated as twice the last one (one scan could take more than half of
+    // the nodes of the search in the first form, 24/11/2026: the check came only before each scan). Where the best line
+    // is level (within RbDrawCp printed centipawns of 0, the author's idea of SacScanDraw) the budget is RbDrawPct: a
+    // hidden win matters most where the engine is about to call the position a draw (the mate in 10 is 0.00).
+    const int pct = (RbDrawCp && std::abs(units_to_print_cp(best)) <= RbDrawCp) ? RbDrawPct : RbPct;
+    if ((spent + 2 * last_cost) * 100 >= (U64)pct * td.nodes)
+      return false;
+    // The bandit choice.
+    const double ln_all = std::log(2.0 + visits);
+    int pick = -1;
+    long long top = LLONG_MIN;
+    for (int i = from; i < td.root_count; i++) {
+      const RootLine &rl = td.root[i];
+      if (rl.rb_depth >= depth)
+        continue;
+      const int m = rl.pv[0];
+      long long u = -(long long)RbRank * (i - from);
+      const bool check = checks_before(td, s, m), sac = !see_holds(td, m, 0),
+                 capt = get_move_capture(m) || get_move_promoted(m);
+      // Only the forcing moves, unless RbQuiet: in the first form the quiet moves brought most of the promotions that
+      // were noise (24/11/2026: 15 promotions in 60 searches, the move changed in 22% of the positions, SPRT -23.5).
+      if (!RbQuiet && !check && !sac && !capt)
+        continue;
+      // RbOnlyChkSac (24/11/2026): only the checking sacrifices, the moves of the mate in 10. The third form (every
+      // forcing move, budget only in level positions) stopped at -4.9 +- 5.7 / 1,336: in a level position there are
+      // nearly always captures and harmless checks to scan, and their nodes were missing to the normal search.
+      if (RbOnlyChkSac && !(check && sac))
+        continue;
+      if (check)
+        u += RbChk;
+      if (sac)
+        u += RbSac;
+      if (capt)
+        u += RbCapt;
+      // The deficit of the move's last own search counts only for the moves that do not give check: a checking
+      // sacrifice looks a queen down at every depth short of its point (the mate in 10 at depth 30), so a shallow
+      // result says nothing about it.
+      if (rl.rb_score != -infinity && !check)
+        u -= std::min<long long>(RbGapCap, std::max(0, best - rl.rb_score));
+      u += (long long)(RbExplore * std::sqrt(ln_all / (1.0 + rl.rb_visits)));
+      if (u > top) {
+        top = u;
+        pick = i;
+      }
+    }
+    if (pick < 0)
+      return false;
+    // The move's own search, as in sac_scan: the move alone at the head of the searched range, full window.
+    std::swap(td.root[from], td.root[pick]);
+    RootLine saved = td.root[from];
+    td.pv_idx = from;
+    td.pv_last = from + 1;
+    memcpy(td.last_pv, saved.prev_pv, sizeof(int) * saved.prev_pv_len);
+    td.last_pv_len = saved.prev_pv_len;
+    td.sel_depth = 0;
+    td.root_delta = 2 * infinity;
+    set_thread_optimism(td, saved.avg_score == -infinity ? 0 : saved.avg_score);
+    nn_root_sync(td);
+    const U64 before = td.nodes;
+    // RbFrozen (24/11/2026): the scans do not teach the histories and the corrections. With them learning, 16 of the
+    // 17 moves that changed on 60 positions of our games changed without any promotion: the scans of forcing moves
+    // that lose, learned by the tables, changed the ordering and the evaluation of the normal search.
+    td.rb_frozen = RbFrozen;
+    // RbScanCap: the node count at which this scan (and its second search below) stops, at most the budget left
+    if (RbScanCap) {
+      const U64 budget = (U64)pct * td.nodes / 100, left = budget > spent ? budget - spent : 0;
+      td.rb_cap = before + std::max<U64>(1, std::min<U64>((U64)RbScanCap * before / 100, left));
+    }
+    int v = explore<AN>(td, root, -infinity, infinity, depth, false, true);
+    bool exact = !td.root[from].upper && !td.root[from].lower && td.root[from].score == v && !search_stopped(td);
+    // The winner's curse (24/11/2026): the maximum of many noisy searches overstates, and a full-window score is not
+    // the null-window score of the best line. A non-mating move must beat the best line by RbMargin, after a second
+    // search at the full depth; a mate is promoted at once.
+    const auto beats = [&](int x) { return x >= MATE_FLOOR || x > td.root[0].score + RbMargin; };
+    if (exact && beats(v) && v < MATE_FLOOR && depth < td.root_depth &&
+        !stop_threads.load(std::memory_order_relaxed)) {
+      td.sel_depth = 0;
+      v = explore<AN>(td, root, -infinity, infinity, td.root_depth, false, true);
+      exact = !td.root[from].upper && !td.root[from].lower && td.root[from].score == v && !search_stopped(td);
+    }
+    td.rb_frozen = false;
+    td.rb_cap = 0;
+    spent += td.nodes - before;
+    last_cost = td.nodes - before;
+    visits++;
+    if (RbDebug) {
+      printf("info string rb iter %d scan %d move %d place %d nodes %llu spent %llu of %llu v %d best %d exact %d ms %d\n",
+             td.root_depth, depth, saved.pv[0], pick - from, (unsigned long long)(td.nodes - before),
+             (unsigned long long)spent, (unsigned long long)td.nodes, v, td.root[0].score, (int)exact,
+             get_time_ms() - g_limits.start_ms);
+      fflush(stdout);
+    }
+    if (!stop_threads.load(std::memory_order_relaxed) && exact && beats(v)) {
+      RootLine &got = td.root[from];
+      got.rb_depth = depth;
+      got.rb_score = v;
+      got.rb_visits = saved.rb_visits + 1;
+      std::rotate(td.root, td.root + from, td.root + from + 1);   // the move first, the others one place down
+      td.pv_idx = 0;
+      return true;
+    }
+    saved.rb_depth = depth;
+    saved.rb_visits++;
+    if (exact && !stop_threads.load(std::memory_order_relaxed))
+      saved.rb_score = v;
+    td.root[from] = saved;
+    std::swap(td.root[from], td.root[pick]);
+  }
+  td.pv_idx = 0;
+  return false;
+}
+
 static void deepen(ThreadData &td) {
   const bool main = td.thread_id == 0;
 #ifdef TRIUMV_TMLOG
@@ -734,6 +893,10 @@ static void deepen(ThreadData &td) {
   int last_best_depth = 0, last_best_score = -infinity;
   int last_best_pv[max_ply + 4], last_best_len = 0;
   int sac_ms = 0, sac_turn = 0;   // SacScan: time of the scans in this search, turn of the non-check sacrifices
+  U64 rb_spent = 0, rb_last = 0;  // RootBudget: nodes of the scans in this search, of the last scan
+  td.rb_frozen = false;
+  td.rb_cap = 0;
+  int rb_visits = 0;              // RootBudget: scans in this search
 
   fill_with(&td.low_ply_hist[0][0], (size_t)LOW_PLY_SIZE * QH_SIZE, LowPlyFill);
   for (int c = 0; c < 2; c++)
@@ -916,6 +1079,13 @@ static void deepen(ThreadData &td) {
       best = td.root[0].score;
       report_lines(td, td.root_depth);
     }
+    // RootBudget: some root moves after the lines of this iteration get a search of their own (see root_budget).
+    if (RootBudget && main && !direct_swapped && td.root_depth >= RbFrom && !stop_threads.load(std::memory_order_relaxed) &&
+        (td.an_bits ? root_budget<true>(td, root, iter_lines, rb_spent, rb_visits, rb_last)
+                    : root_budget<false>(td, root, iter_lines, rb_spent, rb_visits, rb_last))) {
+      best = td.root[0].score;
+      report_lines(td, td.root_depth);
+    }
     if (!stop_threads.load(std::memory_order_relaxed) && td.root[0].score != -infinity) {   // AnShQuiet
       quiet_hist[2] = quiet_hist[1];
       quiet_hist[1] = quiet_hist[0];
@@ -979,7 +1149,9 @@ static void deepen(ThreadData &td) {
 
     if (g_limits.use_tm() && !stop_threads.load(std::memory_order_relaxed) &&
         !g_stop_at_ponderhit.load(std::memory_order_relaxed)) {
-      const U64 effort = td.root[0].effort * 100000 / std::max<U64>(1, td.nodes);
+      // RootBudget: the nodes of its scans are not part of the normal search, so they stay out of the best move's
+      // share (with them in, every scan made the root look less settled and the clock spent more).
+      const U64 effort = td.root[0].effort * 100000 / std::max<U64>(1, td.nodes - rb_spent);
       const double prev_avg = g_clock.have_prev ? g_clock.prev_avg : (double)infinity;
       const IterVerdict v =
           iteration_verdict(best, g_clock.iter_values[g_clock.iter_idx], prev_avg, td.root_depth - last_best_depth, effort);

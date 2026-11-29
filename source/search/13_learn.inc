@@ -220,6 +220,8 @@ static void on_prior_refuted(const Learner &L, const NodeState &n) {
 // outside the PV; with no best move, the opponent's previous move, quiet (on_prior_refuted) or a capture (its capture
 // statistic, PrCapt per expert).
 static void on_node_outcome(ThreadData &td, NodeFrame *f, const NodeState &n) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const Learner L(td, f, n.expert);
   if (n.best_move) {
     on_best_move(L, n);
@@ -239,6 +241,8 @@ static void on_node_outcome(ThreadData &td, NodeFrame *f, const NodeState &n) {
 // A hash cutoff above beta with a hash move: a quiet hash move is rewarded in its quiet set, and the parent's quiet
 // move, if it came early (before HashPrevLate), takes a fixed penalty in its followups.
 static void on_hash_cut(ThreadData &td, NodeFrame *f, const NodeState &n) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const Learner L(td, f, n.expert);
   const int hm = n.h.move;
   // HashCutEarlyParent (R19 B2.c; 0 = always): the quiet hash move is rewarded only when the parent's move
@@ -267,6 +271,8 @@ __attribute__((noinline)) static void on_eval_change_learn(ThreadData &td, NodeF
     hist_learn(pawn_row(td)[pc][n.prev_to], change * EvalDiffPawnMul * w / 1024, LIM_PAWN, L.grav);
 }
 static inline void on_eval_change(ThreadData &td, NodeFrame *f, const NodeState &n) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   if (!move_ok(f[-1].move) || f[-1].in_check || n.prior_capture)
     return;
   // EvalDiffShallow (R19 B2.b; 0 = always): deep nodes with a hash entry learn it only below that depth.
@@ -280,6 +286,8 @@ static inline void on_eval_change(ThreadData &td, NodeFrame *f, const NodeState 
 // the ordering; refuted by the re-search, it earns FollowFhMiss. Followups only.
 static void on_research(ThreadData &td, NodeFrame *f, const NodeState &n, int pc, int to, bool confirmed,
                         int overcome) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const Learner L(td, f, n.expert);
   L.followups(f, pc, to, confirmed ? FollowFhBonus + FollowFhRed * std::min(overcome, 8) : FollowFhMiss);
 }
@@ -287,6 +295,8 @@ static void on_research(ThreadData &td, NodeFrame *f, const NodeState &n, int pc
 // The singular test found several moves above beta at reduced depth (value v at depth s_depth): the node returns,
 // the hash move loses trust, and if the value is above the static evaluation the correction tables learn the gap.
 static void on_multi_cut(ThreadData &td, NodeFrame *f, const NodeState &n, int v, int s_depth) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const Learner L(td, f, n.expert);
   L.hash_move_trust(-SingFhTtBase - SingFhTtDepth * n.depth);
   if (!n.in_check && v > f->static_eval)
@@ -297,6 +307,8 @@ static void on_multi_cut(ThreadData &td, NodeFrame *f, const NodeState &n, int v
 // Depth enters as d + q*d*d/64 with q per expert (CorrDepthQ; 0 = linear: x * 64d * k / (128 * 64) truncates like
 // x * d * k / 128); the scale differs with and without a best move (CorrBonusHi/Lo) and the amount is clamped.
 static void on_eval_error(ThreadData &td, NodeFrame *f, const NodeState &n) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const long long dq =
       64LL * n.depth + (long long)by_exp4(n.expert, CorrDepthQ0, CorrDepthQ1, CorrDepthQ2, CorrDepthQ3) * n.depth * n.depth;
   const int amount =
@@ -314,6 +326,8 @@ static void on_eval_error(ThreadData &td, NodeFrame *f, const NodeState &n) {
 // The correction tables learn the gap to a value the node did not search but knows (R19, CorrRepLearn: the draw of a
 // reachable repetition), with the same depth term and the fail-low scale of on_eval_error, weighted by w / 1024.
 static void on_eval_toward(ThreadData &td, NodeFrame *f, const NodeState &n, int target, int w) {
+  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
+    return;
   const long long dq =
       64LL * n.depth + (long long)by_exp4(n.expert, CorrDepthQ0, CorrDepthQ1, CorrDepthQ2, CorrDepthQ3) * n.depth * n.depth;
   const int amount = (int)std::clamp((long long)(target - f->static_eval) * dq * CorrBonusLo / 8192,

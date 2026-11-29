@@ -147,7 +147,7 @@ static void redres_probes(ThreadData &td, NodeFrame *f, const NodeState &n, int 
       continue;
     const U64 before = td.nodes;
     const int v = -explore<AN>(td, f + 1, -(n.alpha + 1), -n.alpha, depth, !n.cut, false);
-    if (stop_threads.load(std::memory_order_relaxed))
+    if (search_stopped(td))
       return;
     rec.v[k] = redres_clip(v - n.alpha);
     rec.nodes[k] = (uint32_t)std::min<U64>(td.nodes - before, 0xffffffffu);
@@ -758,7 +758,7 @@ static TRIUMV_SEARCH_CC int node_open(ThreadData &td, NodeFrame *f, NodeState &n
     td.sel_depth = td.ply + 1;
 
   if (!n.root) {
-    if (stop_threads.load(std::memory_order_relaxed) || td.ply >= max_ply || drawn_here(td, n.in_check))
+    if (search_stopped(td) || td.ply >= max_ply || drawn_here(td, n.in_check))
       // At the maximum ply a repetition or the fifty-move rule still scores as a draw (audit 25/11/2026).
       return (td.ply >= max_ply && !n.in_check && !drawn_here(td, n.in_check)) ? static_evaluate(td) : draw_score(td);
     // BAKE INSUFMATERIAL (11/10/2026, agent AE): insufficient material after a capture (12_quiesce.inc).
@@ -1366,7 +1366,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int capture_probe_search(Threa
     // Audit 25/11/2026: after the stop flag the verification search returns a meaningless value (the draw score of
     // node_open); it must not become a lower bound in the hash table, which survives into the next move. (This is the
     // former ProbCutFix bit 2 of 22/11/2026, always on since the audit.)
-    if (stop_threads.load(std::memory_order_relaxed))
+    if (search_stopped(td))
       return NO_VALUE;
     PCMISS_STAT(g_pcmiss.tried++);
     PCMISS_STAT(g_pcmiss.recorded += v < n.beta);
@@ -1768,7 +1768,7 @@ static void prunelog_move(ThreadData &td, NodeFrame *f, NodeState &n, int m, boo
   const U64 n2 = td.nodes;
   step_out(td, m, u);
   pl_in_probe--;
-  if (stop_threads.load(std::memory_order_relaxed))
+  if (search_stopped(td))
     return;
   rec.v_red = pl_clip(v1 - n.alpha);
   rec.v_full = pl_clip(v2 - n.alpha);
@@ -1842,7 +1842,7 @@ static int prunelog_node(ThreadData &td, NodeFrame *f, NodeState &n) {
   rec.rfp = pl_rfp;
   rec.nmp_floor = pl_nmp_floor;
   pl_c2_experts(td, rec.c2_us, rec.c2_them);
-  if (!stop_threads.load(std::memory_order_relaxed))
+  if (!search_stopped(td))
     prunelog_write(td.thread_id, "prunenode", 0, rec);
   return ret;
 }
@@ -2050,7 +2050,7 @@ static void ordlog_oracle(ThreadData &td, NodeFrame *f, NodeState &n, int depth0
     const U64 n0 = td.nodes;
     const int v = -explore<AN>(td, f + 1, -n.beta, -n.beta + 1, depth0 - 1, false, false);
     step_out(td, m, u);
-    if (stop_threads.load(std::memory_order_relaxed)) {
+    if (search_stopped(td)) {
       stopped = true;
       break;
     }
@@ -2162,7 +2162,7 @@ static TRIUMV_SEARCH_CC int singular_probe(ThreadData &td, NodeFrame *f, NodeSta
   f->excluded = 0;
   // Audit 25/11/2026: a stopped exclusion search returns the draw score; it must neither extend nor cut nor teach the
   // corrections (on_multi_cut), whose tables live on into the next move.
-  if (stop_threads.load(std::memory_order_relaxed))
+  if (search_stopped(td))
     return 0;
 
   if (v < s_beta) {
@@ -2807,7 +2807,7 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
         on_research(td, f, n, pc, to, value > n.alpha, full_depth - d);   // what the re-search found decides
       }
 #ifdef TRIUMV_REDLOG
-      if (redlog_on && !stop_threads.load(std::memory_order_relaxed)) {
+      if (redlog_on && !search_stopped(td)) {
         // outcome bits: 1 reduced search above alpha, 2 re-searched, 4 final value above alpha, 8 probed, 16 probe
         // above alpha (full-depth null-window search of a move that failed low reduced)
         const int full = n.depth - 1 + ext;
@@ -2815,7 +2815,7 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
                       ((value > redlog_alpha) << 2);
         if (value_red <= redlog_alpha && d < full && redlog_probe(td.thread_id)) {
           const int vp = -explore<AN>(td, f + 1, -(redlog_alpha + 1), -redlog_alpha, full, !n.cut, false);
-          if (!stop_threads.load(std::memory_order_relaxed))
+          if (!search_stopped(td))
             outcome |= 8 | ((vp > redlog_alpha) << 4);
         }
         redlog_write(td.thread_id, n.depth, n.moves, red_move_no, n.expert, f->stat_score, redlog_gap, redlog_cuts,
@@ -2839,7 +2839,7 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
     ol_fate_cur = 3, ol_red_cur = 0;
 #endif
 
-    if (stop_threads.load(std::memory_order_relaxed))
+    if (search_stopped(td))
       return 0;
     if (CausalRed && !tact && value <= n.alpha && f[1].refute)
       n.causal = causal_mask(td, f[1].refute);

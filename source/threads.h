@@ -89,6 +89,10 @@ struct RootLine {
     bool      prev_exact;
     int       sel_depth;
     U64       effort;             // nodes spent under this move
+    // RootBudget (14_deepen.inc root_budget): this move's own searches with the full window, in the current search.
+    int       rb_depth;           // depth of its last own search (0 = never)
+    int       rb_score;           // exact score of that search (-infinity = none)
+    int       rb_visits;          // how many own searches it has had
 };
 
 // Search limits, written by parse_go (uci_mt.cpp).
@@ -165,6 +169,7 @@ struct alignas(128) ThreadData {
     U64 nodes;
     U64 tb_hits;
     int  root_count;
+    bool rb_frozen;               // RootBudget: the scans do not teach the histories and the corrections (RbFrozen)
     int  pv_idx;
     int  pv_last;
     int  root_depth;
@@ -233,6 +238,7 @@ struct alignas(128) ThreadData {
 
     // Root
     RootLine root[256];
+    U64  rb_cap;                      // RootBudget: node count at which the running scan stops (0 = no capped scan)
     int  last_pv[max_ply + 4];        // line of the previous iteration for the move pv_idx
     int  lt_red_log[256];             // reduction table of the thread when LmrLogMulLt != 0 (lt_lmr_log_mul above)
     // --- C2 piece values (agent SEE) --- (21/10/2026): the per-thread tables of the regime piece values (see.cpp), for
