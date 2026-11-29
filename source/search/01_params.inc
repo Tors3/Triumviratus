@@ -1,5 +1,11 @@
 // search/01_params.inc -- Search parameters and the globals shared with the other units.
 //
+// BAKE SINGDECIDED (29/11/2026, author): SingDecided 0 -> 1500 (R15: with |root score| >= 1500 the singular move is
+// not extended; the multi-cut and the negative extensions stay). SPRT against 0 where the lever acts: endgame book
+// 12 to 18 pieces without adjudication, 10+0.1, 20+20 physical cores, [-1, 2], three parts on the same PGNs; the
+// measurement the author took: +1.12 +- 1.00 / 20,840 (nElo +5.28, socket 0 +0.9, socket 1 +1.3), LLR +2.47, adopted
+// with no loss shown (stopped at 21,200 games). The option stays for later tuning. Bench 144373 -> 142488.
+//
 // BAKE CORR24 (28/11/2026, author): the SPSA of the whole correction block (9.0 plan s.17; 24 levers: weights, update
 // steps, learning weight and caps, singular bonus, per-expert gravity, evaluation divisor; 8+0.08 without HT, 3000
 // iterations), every lever at its tail mean over the last 750 iterations, rounded, none left out (author: the levers
@@ -1798,7 +1804,7 @@
   P(EvasKeep, 1, 0, 1)                   /* R3: in check no move is skipped by the move gates (baked at 1, 24/11) */ \
   P(QsTtQuiet, 0, 0, 1)                  /* R8: a quiet hash move (not an upper bound) is searched in quiescence  */ \
   P(RfpQsExt, 4, 0, 8)                   /* R9: reverse futility this many plies past its depth limit, verified by a quiescence search (baked at 4, 24/11; its test at 40+0.4 is pending) */ \
-  P(SingDecided, 0, 0, 32000)            /* R15: |root score| from which the singular search extends no more      */ \
+  P(SingDecided, 1500, 0, 32000)         /* R15: |root score| from which the singular search extends no more (baked at 1500, 29/11) */ \
   /* R13: a reduction term per combination of node facts, 1024ths of a ply, positive = more reduction (see LMRF_LIST,  */ \
   /* 13_search.inc). Letters: P pv node, C cut node, I improving, T hash PV mark, X tactical move, G gives check,     */ \
   /* H the hash move. Singles, pairs and triples; P and C never hold together, so their combinations are left out.   */ \

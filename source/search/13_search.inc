@@ -2128,9 +2128,10 @@ static TRIUMV_SEARCH_CC int singular_probe(ThreadData &td, NodeFrame *f, NodeSta
     return 0;
 
   if (v < s_beta) {
-    // SingDecided (R15, 23/11/2026, a known idea in our form, OFF): once the root score of the line searched is decided
-    // by more than SingDecided, the singular move is not extended (the multi-cut and the negative extensions below
-    // stay): in a won or lost ending the extensions only push the line deeper, seldepth grows and the depth does not.
+    // SingDecided (R15, 23/11/2026, a known idea in our form, on at 1500 since 29/11/2026): once the root score of the
+    // line searched is decided by more than SingDecided, the singular move is not extended (the multi-cut and the
+    // negative extensions below stay): in a won or lost ending the extensions only push the line deeper, seldepth
+    // grows and the depth does not.
     if (SingDecided) {
       const int rs = td.root[td.pv_idx].score;
       if (rs > -infinity && rs < infinity && std::abs(rs) >= SingDecided)

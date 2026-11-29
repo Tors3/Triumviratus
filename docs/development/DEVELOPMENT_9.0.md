@@ -201,6 +201,15 @@ The vector was tested by SPRT against the previous values, with the binary and t
 adopted with no loss shown. Since the correction gravities are no longer 1024, the release keeps the folded gravity
 path for the other tables only (`kGravFlat`, `search/09_history.inc`). Bench 356977 → 144373.
 
+### 2.6 No singular extension in decided positions (`SingDecided`), 29 November 2026
+
+Once the root score of the line being searched is decided by at least 1500 in absolute value, the singular move is no
+longer extended; the multi-cut and the negative extensions stay. In a won or lost ending the extensions only push the
+line deeper: the selective depth grows and the nominal depth does not. The lever acts only in decided positions, so
+its SPRT against the previous behaviour was played where it acts: an endgame book of 12 to 18 pieces without draw
+adjudication, 10+0.1, [−1, 2]. Both sockets leaned the same way; the test was stopped before the LLR closed and the
+lever was adopted with no loss shown. The threshold stays a parameter for later tuning. Bench 144373 → 142488.
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,
