@@ -170,6 +170,7 @@ struct alignas(128) ThreadData {
     U64 tb_hits;
     int  root_count;
     bool rb_frozen;               // RootBudget: the scans do not teach the histories and the corrections (RbFrozen)
+    bool rb_scan;                 // RootBudget: a capped scan is running (rb_cap below is read only then)
     int  pv_idx;
     int  pv_last;
     int  root_depth;

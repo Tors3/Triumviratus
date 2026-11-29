@@ -6,10 +6,12 @@
 // 25/11/2026 the evaluation path uses it too).
 
 // The stop test of the search (29/11/2026): the global stop flag, or the node cap of a RootBudget scan on this thread
-// (td.rb_cap, 14_deepen.inc root_budget; 0 outside a capped scan). The cap stops only the main thread's scan, the other
-// threads go on. With RootBudget 0 (the release default) the second test compiles away.
+// (14_deepen.inc root_budget). The cap stops only the main thread's scan, the other threads go on. Outside a capped scan
+// the second test reads one flag (td.rb_scan) next to the node counter, in a cache line every node touches; td.rb_cap
+// is read only during a scan. With RootBudget or RbScanCap at 0 in the release the second test compiles away.
 static inline bool search_stopped(const ThreadData &td) {
-  return stop_threads.load(std::memory_order_relaxed) || (RootBudget && td.rb_cap && td.nodes >= td.rb_cap);
+  return stop_threads.load(std::memory_order_relaxed) ||
+         (RootBudget && RbScanCap && td.rb_scan && td.nodes >= td.rb_cap);
 }
 
 // ============================================================================

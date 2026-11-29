@@ -210,6 +210,19 @@ its SPRT against the previous behaviour was played where it acts: an endgame boo
 adjudication, 10+0.1, [−1, 2]. Both sockets leaned the same way; the test was stopped before the LLR closed and the
 lever was adopted with no loss shown. The threshold stays a parameter for later tuning. Bench 144373 → 142488.
 
+### 2.7 Root budget for forcing sacrifices (`RootBudget`), 29 November 2026
+
+At the root, the moves after the best line are searched with the window of the best line, as a test "is this move
+better?". Under such a window every node below a sacrifice is far below alpha, and the pruning rules cut the quiet moves
+that carry the attack, so a forced mate behind a sacrifice can stay invisible at any depth: the mate in 10 of
+`8/6Qp/p5pP/P2n4/8/5p2/p2K1P2/1k2Bb2 w` (1.Qa1+) stays 0.00 without the change. With `RootBudget`, after each
+iteration the main thread searches the checking sacrifices against a king with at most one safe square in their own
+right, with the full window and two plies below the iteration, within a small share of its nodes (a larger one where
+the best line is level). A cap per scan stops a scan once it has used its share, on the main thread only, so one deep
+line can no longer take most of a search; a stopped scan is never promoted, and a promoted move must beat the best line
+again in a search at the full depth unless it mates. The change was measured neutral in Elo in games and is included
+for correctness. The options stay. Bench 142488 → 136086.
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,

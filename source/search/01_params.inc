@@ -1,5 +1,12 @@
 // search/01_params.inc -- Search parameters and the globals shared with the other units.
 //
+// BAKE ROOTBUDGET (29/11/2026, author): RootBudget on in games and in the Pos Solver, in form 4 with the cap per scan:
+// RootBudget 0 -> 1, RbPct 8 -> 1, RbOnlyChkSac 0 -> 1, RbFlights 8 -> 1, RbScanCap 0 -> 50. After each iteration the
+// main thread searches the checking sacrifices against a king with at most one safe square in their own right, full
+// window, within a small share of its nodes (a larger one where the best line is level). Measured neutral in Elo in
+// games; included for correctness: it finds the forced mates behind a sacrifice that the null-window test of the root
+// misses (the mate in 10 of 8/6Qp/p5pP/P2n4/8/5p2/p2K1P2/1k2Bb2 w, 1.Qa1+, stays 0.00 without it). The options stay.
+//
 // BAKE SINGDECIDED (29/11/2026, author): SingDecided 0 -> 1500 (R15: with |root score| >= 1500 the singular move is
 // not extended; the multi-cut and the negative extensions stay). SPRT against 0 where the lever acts: endgame book
 // 12 to 18 pieces without adjudication, 10+0.1, 20+20 physical cores, [-1, 2], three parts on the same PGNs; the
@@ -324,10 +331,11 @@
   /* RootBudget (24/11/2026, the author's request; root_budget in 14_deepen.inc): after each iteration from RbFrom   */ \
   /* the main thread gives some root moves a search of their own, full window, RbRed plies shallower, chosen by a   */ \
   /* bandit score (prior of the move + its last own result + an exploration bonus), while the scans take at most   */ \
-  /* RbPct % of the thread's nodes and RbMaxScans per iteration. Off (0) = the old search.                          */ \
-  P(RootBudget, 0, 0, 1)                                                                                  \
+  /* RbPct % of the thread's nodes and RbMaxScans per iteration. Off (0) = the old search. Baked on 29/11/2026 in    */ \
+  /* form 4 with the cap (see the header): RootBudget, RbPct, RbOnlyChkSac, RbFlights, RbScanCap.                  */ \
+  P(RootBudget, 1, 0, 1)                                                                                  \
   P(RbFrom, 8, 1, 64)                    /* first iteration with scans                                         */ \
-  P(RbPct, 8, 1, 100)                    /* the scans take at most this % of the thread's nodes                */ \
+  P(RbPct, 1, 1, 100)                    /* the scans take at most this % of the thread's nodes                */ \
   P(RbRed, 2, 0, 16)                     /* plies below the iteration for a scan                               */ \
   P(RbMaxScans, 6, 1, 32)                /* scans per iteration                                                */ \
   P(RbChk, 300, 0, 4000)                 /* prior, units: the move gives check                                 */ \
@@ -341,15 +349,15 @@
   P(RbFrozen, 0, 0, 1)                   /* the scans do not teach the histories and the corrections (1 loses the mate in 10: the scans need what they learn) */ \
   P(RbDrawCp, 10, 0, 1000)               /* a best line within this many printed cp of 0 counts as level       */ \
   P(RbDrawPct, 30, 1, 100)               /* the budget of the scans where the best line is level               */ \
-  P(RbOnlyChkSac, 0, 0, 1)               /* only the sacrifices that give check (the moves of the mate in 10)  */ \
-  P(RbFlights, 8, 0, 8)                  /* only against a king with at most this many safe squares (8 = any)  */ \
+  P(RbOnlyChkSac, 1, 0, 1)               /* only the sacrifices that give check (the moves of the mate in 10)  */ \
+  P(RbFlights, 1, 0, 8)                  /* only against a king with at most this many safe squares (8 = any)  */ \
   P(RbDebug, 0, 0, 1)                    /* study: one info string per scan (depth, move, nodes, share)       */ \
   /* RbScanCap (29/11/2026, plan s.9): a real cap per scan. In form 4 one scan took 77% of a search's nodes: the     */ \
   /* estimate of its cost (twice the last scan) fails when a sacrifice opens a deep line. With RbScanCap > 0 a scan    */ \
   /* stops after RbScanCap % of the thread's nodes counted before it, and never past the budget left to the scans of   */ \
   /* the search (RbPct / RbDrawPct); a stopped scan counts as not exact. Main thread only, the other threads go on.   */ \
   /* 0 = no cap (the form of 24/11).                                                                                 */ \
-  P(RbScanCap, 0, 0, 100)                                                                                 \
+  P(RbScanCap, 50, 0, 100)                                                                                \
   /* BLOCK 5 - threads, lazy SMP (15_threads.inc, 14_deepen.inc). Defaults give the old behaviour.              */ \
   /*   SmpVoteBase, SmpVoteScore  share of a thread in the final vote: (score - lowest + base) x weight / 1024   */ \
   /*   SmpVoteDepth               ours, off: support added per completed ply                                     */ \

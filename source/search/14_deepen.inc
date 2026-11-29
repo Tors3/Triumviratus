@@ -743,6 +743,7 @@ static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, i
     if (RbScanCap) {
       const U64 budget = (U64)pct * td.nodes / 100, left = budget > spent ? budget - spent : 0;
       td.rb_cap = before + std::max<U64>(1, std::min<U64>((U64)RbScanCap * before / 100, left));
+      td.rb_scan = true;
     }
     int v = explore<AN>(td, root, -infinity, infinity, depth, false, true);
     bool exact = !td.root[from].upper && !td.root[from].lower && td.root[from].score == v && !search_stopped(td);
@@ -757,6 +758,7 @@ static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, i
       exact = !td.root[from].upper && !td.root[from].lower && td.root[from].score == v && !search_stopped(td);
     }
     td.rb_frozen = false;
+    td.rb_scan = false;
     td.rb_cap = 0;
     spent += td.nodes - before;
     last_cost = td.nodes - before;
@@ -895,6 +897,7 @@ static void deepen(ThreadData &td) {
   int sac_ms = 0, sac_turn = 0;   // SacScan: time of the scans in this search, turn of the non-check sacrifices
   U64 rb_spent = 0, rb_last = 0;  // RootBudget: nodes of the scans in this search, of the last scan
   td.rb_frozen = false;
+  td.rb_scan = false;
   td.rb_cap = 0;
   int rb_visits = 0;              // RootBudget: scans in this search
 
