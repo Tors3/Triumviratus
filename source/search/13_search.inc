@@ -1120,7 +1120,8 @@ static TRIUMV_SEARCH_CC int eval_gates(ThreadData &td, NodeFrame *f, NodeState &
     held = reverse_futility<AN>(td, f, n);
     // RazorAllOnly (02/11/2026, ours, OFF; idea retried from the C20 list): razoring only where a fail low is
     // expected anyway, the ALL nodes.
-    razor_on = held == NO_VALUE && !n.pv && (!RazorAllOnly || n.all) && n.eval < n.alpha - razor;
+    razor_on = held == NO_VALUE && !n.pv && (!RazorAllOnly || n.all) && n.eval < n.alpha - razor &&
+               (!RazorNeedTT || val_known(n.h.value));   // S2 (01_params.inc)
   }
   if (!((ExclClean & 1) && n.excluded))   // ExclClean bit 1, above
     on_eval_change(td, f, n);
@@ -1482,6 +1483,7 @@ static inline bool quiet_works(const ThreadData &td, const MoveQueue &q, int m) 
   return (now & ~before) != 0;
 }
 
+static bool passer_rank(const ThreadData &td, int m, int min_rank);   // below, with advanced_passer (S1, S1b)
 template <bool AN>
 static bool quiet_gate(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q, int m, int red_depth, int ctx) {
   const int us = td.side, pc = move_piece(m), to = move_to(m);
@@ -1566,7 +1568,9 @@ static bool quiet_gate(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q,
     return true;
   }
   red_depth = std::max(red_depth, 0);
-  if (!see_holds_q(td, q, m, -(QuietSeeMul * red_depth * red_depth + QuietSeeLin * red_depth +
+  // S1b (PassNoSee, 01_params.inc): an advanced passed pawn push skips only the exchange test
+  if (!(PassNoSee && passer_rank(td, m, PassNoSee)) &&
+      !see_holds_q(td, q, m, -(QuietSeeMul * red_depth * red_depth + QuietSeeLin * red_depth +
                                SeeAbove * above * red_depth))) {
     PL_RULE(15);
     return true;
@@ -1604,7 +1608,8 @@ static bool capture_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQ
       count_bits(td.bitboards[vk + 6 * (td.side ^ 1)]) == 1)
     margin += C2ImbAhead;
   const bool last_piece = count_bits(own_pieces) == 1 && (own_pieces >> move_from(m) & 1);
-  if ((n.alpha >= contempt(td) || !last_piece) && !see_holds_q(td, q, m, -margin)) {
+  if ((n.alpha >= contempt(td) || !last_piece) && !(PassNoSee && passer_rank(td, m, PassNoSee)) &&   // S1b
+      !see_holds_q(td, q, m, -margin)) {
     PL_RULE(12);
     return true;
   }
@@ -1628,6 +1633,11 @@ static void count_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQue
   // C2 idea 8 (regime selectivity, 21/10/2026; OFF by default, SPRT pending): behind, the defender looks wider.
   if (C2ImbBehindLmp && n.c2_imb < 0)
     lmp_count = lmp_count * (1024 + C2ImbBehindLmp) / 1024;
+  // S6 (01_params.inc): more moves searched with few moves and with a flat evaluation (positive = more moves)
+  if (LmpFewMoves)
+    lmp_count = std::max(lmp_count + LmpFewMoves * std::max(0, 20 - q.n_all) / 64, 0);
+  if (LmpFlat && std::abs(imp_adj(f)) < 30)
+    lmp_count = std::max(lmp_count * (1024 + LmpFlat) / 1024, 0);
   // Node type and "static above alpha" in the move count (28/10/2026, ours, OFF; prunelog of 27/10): moves pruned in CUT
   // nodes were wrong x1.8-2.3, in ALL nodes x0.4; LMP with static >= alpha x6.1. The threshold scales by /1024 (positive
   // = more moves searched): LmpCut in CUT nodes, minus LmpAll in ALL nodes, LmpAbove when the static evaluation is at
@@ -1647,7 +1657,10 @@ static void count_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQue
 #ifdef TRIUMV_PRUNELOG
     q.pl_count_off = true;
 #else
-    q.quiets_off = true;
+    if (LmpKeepChecks)   // S7 (01_params.inc): the queue goes on, skip_move keeps only the quiet checks
+      q.count_checks = true;
+    else
+      q.quiets_off = true;
 #endif
   }
 }
@@ -1673,6 +1686,12 @@ static bool skip_move(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q, 
     return true;
   }
 #endif
+  // S7 LmpKeepChecks (01_params.inc): past the move count a quiet move is still searched only if it gives check; the
+  // others are skipped one by one and not counted, as the data build does.
+  if (q.count_checks && !tact && !gives) {
+    f->move_count = --n.moves;
+    return true;
+  }
   // PrExpRootDepth (0 = always) lets the per-expert levers act only once the iteration is that deep (pruning less paid
   // only with depth to spare: block 3 data, 20/10/2026).
   const bool pr_exp = td.root_depth >= PrExpRootDepth;
@@ -2077,6 +2096,25 @@ static inline bool passed_push(const ThreadData &td, int m) {
   return passed_push_slow(td, m);
 }
 
+// PassNoPrune / PassNoSee (9.0 plan groups S1 and S1b, 01_params.inc): a pawn move, push or capture but not a
+// promotion, whose pawn is passed on its destination (no enemy pawn ahead on its file or the two next to it) and stands
+// on relative rank min_rank to 7. The board is still at the node.
+static bool passer_rank(const ThreadData &td, int m, int min_rank) {
+  if (kPieceKind[move_piece(m)] != P || get_move_promoted(m))
+    return false;
+  const int to = move_to(m), us = td.side, row = to / 8, file = to % 8;   // row 0 = 8th rank (a8 = 0)
+  const int rank = us == white ? 8 - row : row + 1;
+  if (rank < min_rank || rank > 7)
+    return false;
+  U64 files = 0;
+  for (int fl = std::max(0, file - 1); fl <= std::min(7, file + 1); fl++)
+    files |= 0x0101010101010101ULL << fl;
+  const int row_start = to - file;
+  const U64 ahead = us == white ? (1ULL << row_start) - 1 : ~((1ULL << (row_start + 8)) - 1);
+  return !(files & ahead & td.bitboards[us == white ? p : P]);
+}
+static inline bool advanced_passer(const ThreadData &td, int m) { return passer_rank(td, m, PassNoPrune); }
+
 // Is the move a back-and-forth shuffle without progress (same piece between the same squares)?
 static inline bool shuffles(const ThreadData &td, const NodeFrame *f, int m) {
   if (is_tactical(m) || td.fifty < ShuffleFifty || td.plies_from_null < ShuffleNull || f->ply < ShufflePly)
@@ -2382,6 +2420,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
                     ? (C2ConvRoot ? (us == td.root_side ? td.c2_conv_root : -td.c2_conv_root) : c2_conv_side(td, f, n))
                     : 0;
   q.c2_conv = c2_conv;
+  if (OrdPsqtBeta && !n.in_check && val_known(n.eval) && !val_decided(n.eval) && !val_decided(n.beta))
+    q.ev_beta = n.eval - n.beta;   // OrdPsqtBeta (11_queue.inc score_quiets): the child estimate against beta
   q.pc_miss = n.pc_miss;   // ProbCutMiss: the captures the ProbCut of this node found below beta
   q.pc_miss_n = n.pc_miss_n;
   const bool c2_conv_red = c2_conv && C2ConvRed, c2_pk_red = (C2PkRed | C2PkVol) != 0;   // once per node
@@ -2475,8 +2515,10 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
 #endif
 
     const bool passer = PassedPushRed && !tact && passed_push(td, m);
+    // PassNoPrune (S1): an advanced passed pawn move skips the move pruning only (the reduction is unchanged)
+    const bool keep_passer = PassNoPrune && advanced_passer(td, m);
     const int ctx = tact ? 0 : quiet_ctx(q, m);   // ThreatHist: 0 if off
-    if (!passer && skip_move<AN>(td, f, n, q, m, tact, gives, r, ctx)) {
+    if (!passer && !keep_passer && skip_move<AN>(td, f, n, q, m, tact, gives, r, ctx)) {
 #ifdef TRIUMV_PRUNELOG
       if (!AN && prunelog_move_pick(td.thread_id, pl_rule))
         prunelog_move<AN>(td, f, n, m, tact, gives, r, gen_legal);

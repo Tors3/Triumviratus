@@ -739,6 +739,21 @@ void nn_pk_cache_clear(void* handle) {
         static_cast<CnPos*>(handle)->h->pkNet = 0;
 }
 
+// Ordering levers OrdPsqt* (19/11/2026): the PSQT change of a quiet move, as psq_out of cn.cpp reads the table
+// (White's view, output bucket (pieces - 1) / 4, mover's sign, / 32).
+int nn_psqt_delta(int pc, int from, int to, int pieces, int stm) {
+    if (!g_cn_view || pc < 0 || pc > 11)
+        return 0;
+    const int bk = std::clamp((pieces - 1) / 4, 0, cn::NPSQT - 1);
+    const cn::Net& net = NET_REF;
+    const int v = net.pst[pc][to][bk] - net.pst[pc][from][bk];
+    return (stm ? -v : v) / 32;
+}
+const int* nn_pst_table() {
+    static_assert(sizeof(cn::Net::pst) == sizeof(std::int32_t) * 16 * 65 * cn::NPSQT, "pst layout");
+    return g_cn_view ? &NET_REF.pst[0][0][0] : nullptr;
+}
+
 // --- C2 signals (agent B) ---
 long long nn_pk_signature(void* handle, const unsigned long long* bb, int side_white, int bits, int compute) {
     const cn::Board b{reinterpret_cast<const std::uint64_t*>(bb), nullptr, nullptr, side_white ? 0 : 1};

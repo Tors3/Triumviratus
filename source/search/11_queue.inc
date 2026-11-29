@@ -82,6 +82,7 @@ struct MoveQueue {
 #ifndef TRIUMV_RELEASE
   bool          count_keep;      // LmpChecks (retry 26/11/2026): past the count some quiet checks still come out
 #endif
+  bool          count_checks;    // LmpKeepChecks (S7): past the move count the quiet moves go on, only checks searched
 #ifdef TRIUMV_PRUNELOG
   bool          pl_count_off;    // data build: move-count pruning applied move by move in skip_move (prunelog.h)
 #endif
@@ -115,6 +116,7 @@ struct MoveQueue {
   // (good_quiet), read by queue_next.
   int           ex, good_capt, good_quiet;
   int           c2_conv;         // C2 idea 3: the side to move is ahead (+1) or behind (-1), set by move_loop; else 0
+  int           ev_beta;         // OrdPsqtBeta: eval - beta of the node, set by move_loop; INT_MIN = unknown
   U64           opp_att, opp_slider;
   LegalNode     lgen;            // legal generator: pins, checks and masks of the node, shared by the stages
   // ThreatHist: threatened squares per type of our piece (09_history.inc), written by score_quiets from the same maps
@@ -504,6 +506,7 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
 #ifndef TRIUMV_RELEASE
   q.count_keep = kind == QK_MAIN && LmpChecks;
 #endif
+  q.count_checks = false;
 #ifdef TRIUMV_PRUNELOG
   q.pl_count_off = false;
 #endif
@@ -521,6 +524,7 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
   q.last_score = q.quiet_top = 0;
   q.ex = 3, q.good_capt = 1024, q.good_quiet = 0;
   q.c2_conv = 0;
+  q.ev_beta = INT_MIN;
   bool hash_ok = hash_move > 0 && td_is_pseudo_legal(td, hash_move);
   if (kind == QK_CUTS)
     hash_ok = hash_ok && is_tactical(hash_move);
@@ -579,8 +583,10 @@ struct QuietVecIn {
   int w_main, w_pawn, w_near, w_far;                  // weights of the history sum, /1024
   int us_off, thr_esc, thr_ent;
   const U64 *lesser, *chk, *kn_to;                    // per piece type: lower-value attackers, check squares, knowledge
-  U64 shield;                                         // origins of the king-shield malus
+  U64 from_fl;                                        // flagged origins: king-shield malus, discovered check
   const int *mval;                                    // 16 piece codes
+  int w_agree;                                        // HmAgree of the node, /1024 (0 = no agreement term)
+  bool thr_fl;                                        // ThrSafe on: the lanes leaving a lesser-attacked square are flagged
 };
 // sc[] = history sum + threat term; flags[g] = lanes of group g that score_quiets finishes in scalar.
 // (26/11/2026, speed, same scores) avx512icl only: the history sum is added after the group loop, in scalar from the
@@ -597,7 +603,7 @@ static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc,
   const __m512i pk_tab = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3);   // kPromoKind
 #endif
   const __m512i LES = _mm512_maskz_loadu_epi64(0x3F, in.lesser), CHK = _mm512_maskz_loadu_epi64(0x3F, in.chk),
-                KN = _mm512_maskz_loadu_epi64(0x3F, in.kn_to), SH = _mm512_set1_epi64((long long)in.shield);
+                KN = _mm512_maskz_loadu_epi64(0x3F, in.kn_to), SH = _mm512_set1_epi64((long long)in.from_fl);
   const __m512i MV = _mm512_loadu_si512(in.mval);
   const __m512i one = _mm512_set1_epi64(1), m63 = _mm512_set1_epi32(63);
   for (int i = 0, g = 0; i < n; i += 16, g++) {
@@ -619,6 +625,12 @@ static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc,
       hsa[j] = in.qh[kk[j]] * in.w_main + in.pw[p] * in.w_pawn + (in.h1[p] + in.h2[p]) * in.w_near +
                (in.h3[p] + in.h4[p] + in.h6[p]) * in.w_far;
     }
+    if (in.w_agree)   // HmAgree (20/11/2026 in the vector path): cont1 and cont2 of the same sign add the smaller one
+      for (int j = 0; j < lanes; j++) {
+        const int v1 = in.h1[pp[j]], v2 = in.h2[pp[j]];
+        if ((v1 ^ v2) >= 0)
+          hsa[j] += in.w_agree * (v1 >= 0 ? std::min(v1, v2) : std::max(v1, v2));
+      }
     const __m512i hs = _mm512_maskz_loadu_epi32(k, hsa);
     // hs / 1024 truncated toward zero: 1023 is added to the negative sums before the arithmetic shift
     __m512i qv = _mm512_srai_epi32(
@@ -651,7 +663,7 @@ static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc,
     qv = _mm512_add_epi32(qv, _mm512_srai_epi32(_mm512_mullo_epi32(th, _mm512_permutexvar_epi32(pc, MV)), 6));
 #endif
     _mm512_mask_storeu_epi32(sc + i, k, qv);
-    flags[g] = (unsigned short)((cm | km) & k);
+    flags[g] = (unsigned short)((cm | km | (in.thr_fl ? fm : 0u)) & k);
   }
 #if QVS_HIST_AFTER
   // The seven history reads per move, scalar, from the move word: pc * 64 + to indexes the piece-to rows, the quiet
@@ -659,8 +671,13 @@ static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc,
   // as the vector form does, and integer addition gives the same score in any order.
   for (int j = 0; j < n; j++) {
     const int mj = mv[j], p = (mj >> 6) & 0x3ff, key = (mj & 0xfff) | (kPromoKind[(mj >> 16) & 15] << 12);
-    const int hs = in.qh[key] * in.w_main + in.pw[p] * in.w_pawn + (in.h1[p] + in.h2[p]) * in.w_near +
-                   (in.h3[p] + in.h4[p] + in.h6[p]) * in.w_far;
+    int hs = in.qh[key] * in.w_main + in.pw[p] * in.w_pawn + (in.h1[p] + in.h2[p]) * in.w_near +
+             (in.h3[p] + in.h4[p] + in.h6[p]) * in.w_far;
+    if (in.w_agree) {   // HmAgree, as in the other form of the loop
+      const int v1 = in.h1[p], v2 = in.h2[p];
+      if ((v1 ^ v2) >= 0)
+        hs += in.w_agree * (v1 >= 0 ? std::min(v1, v2) : std::max(v1, v2));
+    }
     sc[j] += hs / 1024;
   }
 #endif
@@ -957,6 +974,53 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   // Pawn breaks (28/10/2026, ours, OFF): ordering bonus for a quiet pawn push that attacks an enemy pawn (pawn_break).
   const int brk_order = BreakOrder;
   const U64 their_pawns = td.bitboards[us == white ? p : P];
+  // Cheap ordering terms (20/11/2026, ours, all 0 = off; 01_params.inc 5c2): castling, a rook going from another file
+  // to an open file (no pawns) or a half-open one (enemy pawns only), a rook or queen going to a square an enemy pawn
+  // attacks. File masks from the pawns of the node (a few shifts); every term is a bit test per move, also in the
+  // vector path below (its flagged lanes).
+  const int cas_v = CastleOrder, rko_v = RookOpenOrder, rks_v = RookSemiOrder, pent_v = PawnEntRQ;
+  U64 rk_open = 0, rk_semi = 0;
+  if (rko_v || rks_v) {
+    const auto file_fill = [](U64 x) {
+      x |= x << 8; x |= x << 16; x |= x << 32;
+      x |= x >> 8; x |= x >> 16; x |= x >> 32;
+      return x;
+    };
+    const U64 fo = file_fill(td.bitboards[P + us_off]), fe = file_fill(their_pawns);
+    rk_open = ~(fo | fe);
+    rk_semi = ~fo & fe;
+  }
+  // the terms above and the off-by-default ones of the same kind (discovered check, safe escape, pawn break), shared by
+  // the scalar loop and the flagged lanes of the vector path
+  const auto cheap_terms = [&](int m, int pc, int pt, int from, int to) {
+    int s = 0;
+    if (chk_disc && ((checks.disc >> from) & 1) && !((legalgen::line_bb[from][eksq] >> to) & 1))
+      s += chk_disc;
+    if (thr_safe && ((lesser[pt] >> from) & 1) && !((q.opp_att >> to) & 1))
+      s += mval[pc] * thr_safe;
+    if (brk_order && pt == P && !get_move_promoted(m) && (pawn_attacks[us][to] & their_pawns))
+      s += brk_order;
+    if (pt == R && ((from ^ to) & 7)) {
+      if (rk_open >> to & 1)
+        s += rko_v;
+      if (rk_semi >> to & 1)
+        s += rks_v;
+    }
+    if ((pt == R || pt == Q) && (by_pawn >> to & 1))
+      s -= pent_v;
+    if (cas_v && get_move_castling(m))
+      s += cas_v;
+    return s;
+  };
+  const bool cheap_on = chk_disc || thr_safe || brk_order || rko_v || rks_v || pent_v || cas_v;
+  // C. Signals of the ordering-policy study (19/11/2026, 01_params.inc; all 0 = off): negative SEE malus, PSQT change
+  //    of the move and its estimate of the child against beta.
+  const int see_neg = QuietSeeNeg, psq_w = OrdPsqtW, psq_beta = OrdPsqtBeta, psq_scale = OrdPsqtScale;
+  const bool psq_on = psq_w || (psq_beta && q.ev_beta != INT_MIN);
+  const int npieces = count_bits(occ);
+  // (20/11/2026, speed) the network's PSQT table read directly: one bridge call per node, not one per move
+  const int *const pst = psq_on ? nn_pst_table() : nullptr;
+  const int pst_bk = std::clamp((npieces - 1) / 4, 0, 7);
 
 #if defined(TRIUMV_VERIFY_VQ)   // check: the vector scores go to vbuf, the scalar loop below fills sc, compared at the end
   int vbuf[256];
@@ -964,8 +1028,10 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
 #endif
 #if defined(__AVX512F__)
   // Vector score (quiet_vec_score), when the scalar loop has no term outside it: no threat context, no agreement or
-  // structure history, no discovered-check, safe-escape, pawn-break or pawn-king term (all off by default).
-  if (!ThreatHist && hm.agree == 0 && !srow && !chk_disc && !thr_safe && !brk_order && !c2_pk_order) {
+  // structure history, no pawn-king, SEE-malus or PSQT term (all off by default). Since 20/11/2026 the agreement term
+  // is in the vector history sum and the cheap terms (cheap_terms) are finished on flagged lanes: the discovered check
+  // and the safe escape flag their origins, the others their target squares (kn_to).
+  if (!ThreatHist && !srow && !c2_pk_order && !see_neg && !psq_on) {
 #if defined(TRIUMV_VERIFY_VQ)
     int *const vs = vbuf;
     vq_on = true;
@@ -977,9 +1043,18 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     kn_to[N] |= outpost;
     kn_to[B] |= outpost;
     kn_to[P] |= passed_to;
+    if (brk_order)   // a pawn push attacks an enemy pawn from `to` exactly when an enemy pawn attacks `to`
+      kn_to[P] |= by_pawn;
+    if (rko_v || rks_v)
+      kn_to[R] |= rk_open | rk_semi;
+    if (pent_v)
+      kn_to[R] |= by_pawn, kn_to[Q] |= by_pawn;
+    if (cas_v)   // castling: the king's target is on our back rank
+      kn_to[K] |= us == white ? 0xFF00000000000000ULL : 0xFFULL;
+    const U64 from_fl = shield | (chk_disc ? checks.disc : 0);
     const QuietVecIn in = {td.quiet_hist[us], &prow[0][0], &c1[0][0], &c2[0][0], &c3[0][0], &c4[0][0], &c6[0][0],
                            hm.main, hm.pawn, hm.near_, hm.far_, us_off, thr_esc, thr_ent, lesser, checks.chk, kn_to,
-                           shield, mval};
+                           from_fl, mval, hm.agree, thr_safe != 0};
     unsigned short flags[16];
     quiet_vec_score(in, mv, vs, n, flags);
     for (int g = 0; 16 * g < n; g++)   // the flagged moves: direct checks and chess-knowledge terms, as below
@@ -999,6 +1074,8 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
           s += attack_bonus[pt];
         if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
           s += pass_v;
+        if (cheap_on)
+          s += cheap_terms(m, pc, pt, from, to);
         vs[i] = s;
       }
     if (ply < LOW_PLY_SIZE)   // first plies: their history for every move, as below
@@ -1030,13 +1107,9 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     int s = (int)(hs / 1024);
     if (((checks.chk[pt] >> to) & 1) && see_holds_q(td, q, m, chk_see))
       s += chk_bonus;
-    if (chk_disc && ((checks.disc >> from) & 1) && !((legalgen::line_bb[from][eksq] >> to) & 1))
-      s += chk_disc;
     {
       const int from_t = int((lesser[pt] >> from) & 1), to_t = int((lesser[pt] >> to) & 1);
       s += (mval[pc] * (thr_esc * from_t - thr_ent * to_t)) >> 6;   // weights in 1/64 (01_params.inc)
-      if (thr_safe && from_t && !((q.opp_att >> to) & 1))
-        s += mval[pc] * thr_safe;
     }
     if (ply < LOW_PLY_SIZE) {
       const int x = 8 * td.low_ply_hist[ply][key];
@@ -1057,13 +1130,40 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
       s += attack_bonus[pt];
     if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
       s += pass_v;
-    if (brk_order && pt == P && !get_move_promoted(m) && (pawn_attacks[us][to] & their_pawns))
-      s += brk_order;
+    if (cheap_on)   // discovered check, safe escape, pawn break, castling, rook files, rook or queen into a pawn attack
+      s += cheap_terms(m, pc, pt, from, to);
     if (c2_pk_order && (pt == P || pt == K) && !get_move_promoted(m)) {
       const int d = std::clamp(c2_pk_skip_after(td, m) - c2_pk_node, -c2_pk_scale, c2_pk_scale);
       s += c2_pk_order * d / c2_pk_scale;
     }
+    if (pst && !get_move_promoted(m)) {
+      const int v = pst[(pc * 65 + to) * 8 + pst_bk] - pst[(pc * 65 + from) * 8 + pst_bk];
+      const int d = (us ? -v : v) / 32;   // as nn_psqt_delta
+      s += psq_w * d / 64;
+      if (psq_beta && q.ev_beta != INT_MIN && (long long)q.ev_beta + (long long)d * psq_scale / 1024 >= 0)
+        s += psq_beta;
+    }
     sc[i] = s;
+  }
+  // QuietSeeNeg (20/11/2026, speed: a SEE for every quiet move cost +7% cycles per node): the malus is decided for the
+  // QuietSeeNegK best-scored quiet moves only, the ones that can become the first moves searched; ties keep the list
+  // order. ord_opt.py models the same rule.
+  if (see_neg) {
+    const int kk = std::min(n, std::clamp((int)QuietSeeNegK, 1, 16));
+    int top[16], nt = 0;
+    for (int i = 0; i < n; i++) {
+      if (nt == kk && sc[i] <= sc[top[nt - 1]])
+        continue;
+      int p = nt < kk ? nt++ : nt - 1;
+      while (p > 0 && sc[i] > sc[top[p - 1]]) {
+        top[p] = top[p - 1];
+        p--;
+      }
+      top[p] = i;
+    }
+    for (int j = 0; j < nt; j++)
+      if (!see_holds_q(td, q, mv[top[j]], 0))
+        sc[top[j]] -= see_neg;
   }
 #if defined(TRIUMV_VERIFY_VQ)
   if (vq_on)

@@ -462,6 +462,19 @@
   P(ThrEsc0, 1280, 0, 3840)  P(ThrEsc1, 1280, 0, 3840)  P(ThrEsc2, 1280, 0, 3840)  P(ThrEsc3, 1280, 0, 3840)  \
   P(ThrEnt0, 1280, 0, 3840)  P(ThrEnt1, 1280, 0, 3840)  P(ThrEnt2, 1280, 0, 3840)  P(ThrEnt3, 1280, 0, 3840)  \
   P(ThrSafe0, 0, 0, 60)  P(ThrSafe1, 0, 0, 60)  P(ThrSafe2, 0, 0, 60)  P(ThrSafe3, 0, 0, 60)              \
+  /* C. Signals of the ordering-policy study (19/11/2026, all 0 = off, old scores; offline optimisation on the cut  */ \
+  /*    oracle first, then SPRT). The policy beat the hand order mostly where a safe quiet move's child evaluation   */ \
+  /*    already reaches beta; the PSQT change of the move (two table reads, consilium_bridge nn_psqt_delta) is the   */ \
+  /*    cheap part of that child evaluation.                                                                         */ \
+  /*    QuietSeeNeg  malus of a quiet move whose SEE is negative (any exchange, not only a lesser attacker)        */ \
+  /*    OrdPsqtW     score += OrdPsqtW x PSQT change / 64                                                           */ \
+  /*    OrdPsqtBeta  bonus when eval - beta + PSQT change x OrdPsqtScale / 1024 >= 0 (the child estimate reaches  */ \
+  /*                 beta; eval - beta of the node from move_loop, q.ev_beta)                                     */ \
+  /*    QuietSeeNegK the malus is decided for the K best-scored quiet moves only (20/11/2026, speed)             */ \
+  /*    (back from the archive fix1122 on 29/11/2026, off)                                                          */ \
+  P(QuietSeeNeg, 0, 0, 40000) P(QuietSeeNegK, 4, 1, 16)                                                   \
+  P(OrdPsqtW, 0, -4096, 4096)                                                                              \
+  P(OrdPsqtBeta, 0, 0, 40000) P(OrdPsqtScale, 1024, 0, 4096)                                               \
   /*    QuietSeeMal, REMOVED 05/11/2026: malus for a quiet move onto an enemy-attacked square where the exchange   */ \
   /*    loses the piece (beyond ThrEnt), 1280 against off at 20+0.2 -6.76 +- 8.82 / 1,542. Code in                */ \
   /*    _backup/Triumviratus_8.1_pre_rimozione_quietseemal_2026-11-05 (docs/audit_8.1/R24).                       */ \
@@ -947,6 +960,27 @@
   P(LmrCutCuts, 80, -2048, 2048)                                                                           \
   P(LmrCutEnd, -47, -2048, 2048)                                                                           \
   P(RootAltLmr, -481, -4096, 4096)                                                                         \
+  /* Pruning levers of the 9.0 plan, groups S1, S1b, S2, S6 and S7 (18/11/2026, back from the archive fix1122 on   */ \
+  /* 29/11/2026; all 0 = off, identical tree). Each reads a signal that the offline measure of 18/11                 */ \
+  /* (studi/piano90_misura_2026-11-18) found informative about the errors of one decision. "moves" = moves the      */ \
+  /* queue has generated (n_all); imp = imp_adj.                                                                     */ \
+  /*  S1 PassNoPrune   a pawn move (push or capture, not a promotion) whose pawn is passed on its destination, from  */ \
+  /*                   this relative rank up to the 7th, skips the move pruning (futility, SEE, history, move count). */ \
+  /*                   First SPRT on an older base, 18/11: 5 against 0, -4.17 +- 6.03 / 3,248, stopped.            */ \
+  /*  S1b PassNoSee    the narrow form: such moves skip only the exchange tests (quiet SEE and capture SEE). Value =  */ \
+  /*                   lowest relative rank (4 = 4th to 7th). On an older base: 4 against 0, +0.19 +- 4.01 / 7,272.   */ \
+  /*  S2 RazorNeedTT   razoring only with a hash value at the node (without one 23% of its fail lows were wrong,       */ \
+  /*                   with one 3.4%). On an older base: -1.80 +- 5.96 / 3,096.                                       */ \
+  /*  S6 LmpFewMoves   move count plus this * max(0, 20 - moves) / 64; LmpFlat count x (1024 + this) / 1024 when    */ \
+  /*                   |imp| < 30 (positive = more moves searched).                                                   */ \
+  /*  S7 LmpKeepChecks past the move count the quiet moves still come out of the queue and the checks among them are  */ \
+  /*                   searched (the others skipped one by one, uncounted).                                           */ \
+  P(PassNoPrune, 0, 0, 7)                                                                                  \
+  P(PassNoSee, 0, 0, 7)                                                                                    \
+  P(RazorNeedTT, 0, 0, 1)                                                                                  \
+  P(LmpFewMoves, 0, -1024, 1024)                                                                           \
+  P(LmpFlat, 0, -1024, 1024)                                                                               \
+  P(LmpKeepChecks, 0, 0, 1)                                                                                \
   /* Our ideas of 04/10/2026 (docs/audit_8.0/M_STUDIO_IDEE_RICERCA.md), all OFF by default:                 \
      at 0 the tree is identical (bench 141196) and in the release the code disappears. They are turned on one   \
      at a time in the SPRTs of the plan (STATO_PROGETTO.md 4.0quinquies). Removed on 05/10/2026 because          \
@@ -1355,6 +1389,14 @@
   P(BreakOrder, 0, -16384, 16384)                                                                          \
   P(BreakRed, 0, -3072, 3072)                                                                              \
   P(BreakPrune, 0, 0, 1)                                                                                   \
+  /*  5c2. Cheap ordering terms of the quiet stage (20/11/2026, ours; all 0 = off, identical tree; for the offline  */ \
+  /*     ordering optimisation): CastleOrder bonus of a castling move; RookOpenOrder / RookSemiOrder bonus of a rook */ \
+  /*     move from another file to a file without pawns / without our pawns but with enemy ones; PawnEntRQ malus of */ \
+  /*     a rook or queen move to a square attacked by an enemy pawn (the minor pieces have ThrEnt there already).    */ \
+  P(CastleOrder, 0, -16384, 16384)                                                                         \
+  P(RookOpenOrder, 0, -16384, 16384)                                                                       \
+  P(RookSemiOrder, 0, -16384, 16384)                                                                       \
+  P(PawnEntRQ, 0, -16384, 16384)                                                                           \
   /*  5d. Trust in the cuts by node type and by the side's standing (28/10/2026, ours; search-ideas agent, prunelog of */ \
   /*     27/10, 3M nodes and 14.7M pruned moves each checked by a probe, match_moe/idee_ricerca_2026-10-28; STATO     */ \
   /*     §0.2 C1-C4). All 0 = off, identical tree; to be tuned by a short SPSA, then SPRT. A high error ratio is not  */ \

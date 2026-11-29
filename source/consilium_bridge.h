@@ -127,6 +127,13 @@ static inline int cn_sig(int n, int b, int r, int q) {
 int nn_pk_skip(void* handle, const unsigned long long* bb, int side_white);
 // Empties the handle's pawn-king cache (search_clear, every new game); a null handle is ignored.
 void nn_pk_cache_clear(void* handle);
+// PSQT change of a quiet move (19/11/2026, ordering levers OrdPsqt*): the network's piece-square table row of the piece
+// on its new square minus its old one, in the output bucket of `pieces` pieces, side to move's view (stm 0 white, 1
+// black), in the units of the psqt output. Two table reads; 0 when no network is loaded.
+int nn_psqt_delta(int pc, int from, int to, int pieces, int stm);
+// The same table for direct reads (20/11/2026, speed: one call per node instead of one per move): int32
+// [16 pieces][65 squares][8 output buckets], White's view; nullptr when no network is loaded.
+const int* nn_pst_table();
 
 // --- C2 signals (agent B) ---
 // What only Consilium Plebis has, for the code outside the main search loop (21/10/2026). bb[12] as in nn_pos_eval.
