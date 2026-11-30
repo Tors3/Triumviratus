@@ -70,12 +70,16 @@ static inline SliderPair slider_pair(int square, U64 occupancy) {
 // AVX-512: obstruction difference (-0.98% / -1.20% cycles per node, middlegame / endgame, against the previous
 // attacks); AVX2: diagonals in a vector register, rook from general registers (hqs, -0.23% middlegame).
 // -DSLIDERS_FORCE_HQ: the three-lane hyperbola quintessence everywhere (measured +0.16 to +0.35% on AVX2).
+// AVX2 default since 30/11/2026: hqs on 32-byte records (pair_hqc), -0.32% / -0.35% cycles per node against
+// pair_hqs (Xeon, PGO, mg / eg); -DSLIDERS_WIDE_HQS goes back to pair_hqs on its 64-byte records.
 #if defined(SLIDERS_HAVE_OD)
     const SliderPair p = sliders::pair_od(square, occupancy);
 #elif defined(SLIDERS_FORCE_HQ)
     const SliderPair p = sliders::pair_hq(square, occupancy);
-#else
+#elif defined(SLIDERS_WIDE_HQS)
     const SliderPair p = sliders::pair_hqs(square, occupancy);
+#else
+    const SliderPair p = sliders::pair_hqc(square, occupancy);
 #endif
 #ifdef TRIUMV_VERIFY_SLIDERS
     if (pair_bishop(p) != pext_bishop_attacks(square, occupancy) || pair_rook(p) != pext_rook_attacks(square, occupancy)) {

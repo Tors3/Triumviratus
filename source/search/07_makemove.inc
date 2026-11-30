@@ -345,7 +345,7 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
   PROF_GUARD(prof_make);
   undo.old_castle = td.castle;
   undo.old_enpassant = td.enpassant;
-  // AA3 (10/10/2026): keys, fifty-move counter, plies from the null move and occupancies before the move, for the unmake (see UndoInfo).
+  // AA3 (10/10/2026): keys, fifty-move counter, reversible window and occupancies before the move, for the unmake (see UndoInfo).
   std::memcpy(undo.keys, &td.hash_key, sizeof(undo.keys));
   std::memcpy(undo.occ, td.occupancies, sizeof(undo.occ));
 
@@ -401,6 +401,10 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
   // With || and ?: clang emits three branches (capture, white pawn, black pawn): here bitwise and, no branch.
   const int fifty_runs = int(piece != P) & int(piece != p) & int(capture == 0);
   td.fifty = (td.fifty + 1) & -fifty_runs;
+  // Reversible window (threads.h): one more ply, back to zero with the fifty-move counter. An illegal move gets it
+  // back from the AA3 copy with the counter. The plan probes (10_plan.inc) make without pushing a position, so the
+  // window can pass repetition_index there for a ply or two; they test no repetition.
+  td.rev_window = (td.rev_window + 1) & -fifty_runs;
   {
     const int cp = undo.captured_piece;
     const U64 cbit = cp != -1 ? 1ULL << (undo.captured_square & 63) : 0;
@@ -483,7 +487,7 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
 
     td.castle = undo.old_castle;
     td.enpassant = undo.old_enpassant;
-    // AA3: keys, fifty-move counter and occupancies from the copy (plies_from_null had not changed yet).
+    // AA3: keys, fifty-move counter, reversible window and occupancies from the copy.
     std::memcpy(&td.hash_key, undo.keys, sizeof(undo.keys));
     std::memcpy(td.occupancies, undo.occ, sizeof(undo.occ));
     td_mailbox_revert(td, piece, source, target, promoted, undo.captured_piece,
@@ -524,8 +528,6 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
   td.nnstack->st[td.nnstack->size - 1].key = nn_piece_key(td);  // synchronisation check (06_nndirty.inc)
 #endif
 
-  td.plies_from_null++; // P2.2: one more real move since the last null move
-
   return 1;
 }
 
@@ -536,7 +538,7 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
 static inline void td_unmake_move(ThreadData &td, int move, UndoInfo &undo) {
   PROF_GUARD(prof_make);
   nn_unmake_dirty(td);   // the network state of this move leaves the stack
-  // P2.2 (plies_from_null, mirror of the ++ of the successful make): restored with the AA3 copy below.
+  // rev_window (threads.h): restored with the AA3 copy below.
   td.side ^= 1;
 
   int source = get_move_source(move);
@@ -569,7 +571,7 @@ static inline void td_unmake_move(ThreadData &td, int move, UndoInfo &undo) {
 
   td.castle = undo.old_castle;
   td.enpassant = undo.old_enpassant;
-  // AA3: key, partial keys, fifty-move counter, plies_from_null and occupancies from the make's copy, instead of
+  // AA3: key, partial keys, fifty-move counter, rev_window and occupancies from the make's copy, instead of
   // td_occ_update and td_keys_update (same values: they are those before the move).
   std::memcpy(&td.hash_key, undo.keys, sizeof(undo.keys));
   std::memcpy(td.occupancies, undo.occ, sizeof(undo.occ));

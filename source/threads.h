@@ -155,7 +155,10 @@ struct alignas(128) ThreadData {
     U64 np_key[2];                // non-pawns per colour, king included
     U64 key_sink;                 // sink: receives the XORs that belong to no key (never read)
     int fifty;
-    int plies_from_null;
+    // Reversible window (30/11/2026, speed, same values): the plies back in which a repetition can occur, that is
+    // min(fifty, plies since the null move, positions in repetition_table), kept by make and null move instead of
+    // the three minima at every repetition test (10_order.inc, 12_quiesce.inc). It replaces plies_from_null.
+    int rev_window;
     int seldepth;
 
     // HOT SCALARS (25/11/2026, speed, same values): the scalars the search reads or writes at every node or move, in

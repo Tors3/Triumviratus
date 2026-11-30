@@ -2116,8 +2116,11 @@ static bool passer_rank(const ThreadData &td, int m, int min_rank) {
 static inline bool advanced_passer(const ThreadData &td, int m) { return passer_rank(td, m, PassNoPrune); }
 
 // Is the move a back-and-forth shuffle without progress (same piece between the same squares)?
+// The null-move test reads the reversible window (threads.h, 30/11/2026), min(fifty, plies since the null move,
+// history): with fifty >= ShuffleFifty >= ShuffleNull and history >= ply >= ShufflePly >= ShuffleNull (the defaults) it is
+// the old test on the plies since the null move; outside those orderings of the three levers it also counts fifty.
 static inline bool shuffles(const ThreadData &td, const NodeFrame *f, int m) {
-  if (is_tactical(m) || td.fifty < ShuffleFifty || td.plies_from_null < ShuffleNull || f->ply < ShufflePly)
+  if (is_tactical(m) || td.fifty < ShuffleFifty || td.rev_window < ShuffleNull || f->ply < ShufflePly)
     return false;
   const int m2 = f[-2].move, m4 = f[-4].move;
   return move_ok(m2) && move_ok(m4) && move_from(m) == move_to(m2) && move_from(m2) == move_to(m4);

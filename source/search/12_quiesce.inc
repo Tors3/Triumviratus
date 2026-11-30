@@ -340,7 +340,7 @@ static inline void step_out(ThreadData &td, int m, UndoInfo &u) {
 }
 
 struct NullUndo {
-  int enpassant, fifty, plies_from_null;
+  int enpassant, fifty, rev_window;
   U64 hash;
 };
 
@@ -349,7 +349,7 @@ static inline void step_in_null(ThreadData &td, NodeFrame *f, NullUndo &u) {
   td.ply++;
   u.enpassant = td.enpassant;
   u.fifty = td.fifty;
-  u.plies_from_null = td.plies_from_null;
+  u.rev_window = td.rev_window;
   u.hash = td.hash_key;
   if (td.enpassant != no_sq)
     td.hash_key ^= enpassant_keys[td.enpassant];
@@ -359,7 +359,7 @@ static inline void step_in_null(ThreadData &td, NodeFrame *f, NullUndo &u) {
   // The null move does not advance the fifty-move counter (05/10/2026). NullFiftyKeep 0 (re-exposed 29/11/2026 for its
   // reconfirmation): the old rule, the counter goes up by one; step_out_null restores it either way.
   td.fifty += !NullFiftyKeep;
-  td.plies_from_null = 0;
+  td.rev_window = 0;   // no repetition reaches across a null move
   // The network records nothing: no piece moves, and the accumulators do not depend on the side to move.
   f->move = NULL_MOVE;
   f->hctx = 0;
@@ -372,7 +372,7 @@ static inline void step_out_null(ThreadData &td, NullUndo &u) {
   td.side ^= 1;
   td.enpassant = u.enpassant;
   td.fifty = u.fifty;
-  td.plies_from_null = u.plies_from_null;
+  td.rev_window = u.rev_window;
   td.hash_key = u.hash;
   td.ply--;
   td.repetition_index--;
@@ -408,13 +408,10 @@ __attribute__((noinline)) static bool drawn_here_slow(ThreadData &td, bool in_ch
 }
 
 static inline bool drawn_here(ThreadData &td, bool in_check) {
-  if (td.fifty <= 99) {   // same window as repeated_draw: under 4 plies no repetition is possible
-    int end = td.fifty < td.plies_from_null ? td.fifty : td.plies_from_null;
-    if (end > td.repetition_index)
-      end = td.repetition_index;
-    if (end < 4)
-      return false;
-  }
+  // Same window as repeated_draw: under 4 plies no repetition is possible (the window is kept by make and null move,
+  // threads.h, instead of three minima here).
+  if (td.fifty <= 99 && td.rev_window < 4)
+    return false;
   return drawn_here_slow(td, in_check);
 }
 

@@ -288,19 +288,17 @@ __attribute__((noinline)) static bool td_upcoming_repetition_slow(ThreadData &td
   return false;
 }
 static inline bool td_upcoming_repetition(ThreadData &td) {
-  const int window = std::min(std::min(td.fifty, td.plies_from_null), td.repetition_index);
+  const int window = td.rev_window;   // min(fifty, plies since the null move, history), kept by make (threads.h)
   if (window < 3)
     return false;
   return td_upcoming_repetition_slow(td, window);
 }
 
 // Draw by repetition. The current position is repeated if it appears again in the reversible window
-// (min(fifty, plies since the null move)); it counts as a draw if the previous occurrence is inside the searched tree, or if
+// (rev_window, threads.h); it counts as a draw if the previous occurrence is inside the searched tree, or if
 // it was itself already a repetition (three times in the game history).
 static bool repeated_draw(const ThreadData &td) {
-  int end = td.fifty < td.plies_from_null ? td.fifty : td.plies_from_null;
-  if (end > td.repetition_index)
-    end = td.repetition_index;
+  const int end = td.rev_window;
   for (int i = 4; i <= end; i += 2) {
     if (td.repetition_table[td.repetition_index - (i - 1)] != td.hash_key)
       continue;

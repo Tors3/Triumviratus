@@ -306,7 +306,7 @@ void search_clear() {
 // Thread
 // ---------------------------------------------------------------------------
 // AA3 (10/10/2026, speed, same board): the make copies here, before touching them, the 64 contiguous bytes of
-// ThreadData from hash_key to plies_from_null (key, six partial keys, fifty-move counter, plies since the null move)
+// ThreadData from hash_key to rev_window (key, six partial keys, fifty-move counter, reversible window)
 // and the three occupancies; the unmake restores them with two copies instead of recomputing them (td_keys_update: six XORs in memory
 // read and rewritten, td_occ_update with the branch on the capture). Like SF's StateInfo, which do_move copies and undo_move
 // leaves behind.
@@ -315,12 +315,12 @@ struct UndoInfo {
   int captured_square;
   int old_castle;
   int old_enpassant;
-  U64 keys[8];   // hash_key, pawn_key, mm_key[2], np_key[2], key_sink, fifty | plies_from_null
+  U64 keys[8];   // hash_key, pawn_key, mm_key[2], np_key[2], key_sink, fifty | rev_window
   U64 occ[3];
 };
-static_assert(offsetof(ThreadData, plies_from_null) + sizeof(int) == offsetof(ThreadData, hash_key) + sizeof(UndoInfo::keys) &&
+static_assert(offsetof(ThreadData, rev_window) + sizeof(int) == offsetof(ThreadData, hash_key) + sizeof(UndoInfo::keys) &&
               offsetof(ThreadData, fifty) == offsetof(ThreadData, hash_key) + 56,
-              "AA3: hash_key ... plies_from_null devono essere 64 byte contigui in ThreadData");
+              "AA3: hash_key ... rev_window must be 64 contiguous bytes in ThreadData");
 
 static void init_cycle_tables();
 static void nn_dirty_init();
@@ -399,10 +399,12 @@ void copy_board_to_thread(ThreadData &td) {
       pop_bit(bb, sq);
     }
   }
-  td.plies_from_null = 1024;
   td.seldepth = 0;
   memcpy(td.repetition_table, repetition_table, sizeof(repetition_table));
   td.repetition_index = repetition_index;
+  // No null move yet: the window is the fifty-move counter, capped by the history the game has given us. From here
+  // the search pushes one position per ply before every make, so the window never passes repetition_index.
+  td.rev_window = std::min(td.fifty, td.repetition_index);
   td.ply = 0;
   td.see_pin_key = ~td.hash_key;   // SeePinned: pins to be recomputed at the first SEE
   td.c2_see_pair = -1;             // --- C2 piece values (agent SEE) ---: regime table rebuilt at the first use
