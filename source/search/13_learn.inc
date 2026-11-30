@@ -145,11 +145,11 @@ struct Learner {
 // The amounts of a node that found its best move: the reward by depth (with the hash-move and parent-score terms,
 // and outside the PV a share per move tried) and the penalty by depth.
 // ----------------------------------------------------------------------------
-// LearnSurpriseD (30/11/2026, OFF at 0): when the node's static evaluation (out of check) did not see the result
+// Surprise (30/11/2026, baked the same day): when the node's static evaluation (out of check) did not see the result
 // coming, at or below the best value minus LearnSurpriseM, the best move was a surprise and both the reward and the
-// penalties learn as from LearnSurpriseD plies deeper.
+// penalties learn as from one ply deeper.
 static inline int learn_depth(const NodeFrame *f, const NodeState &n) {
-  return n.depth + (LearnSurpriseD && !n.in_check && f->static_eval <= n.best - LearnSurpriseM ? LearnSurpriseD : 0);
+  return n.depth + (!n.in_check && f->static_eval <= n.best - LearnSurpriseM);
 }
 static inline int best_reward(const NodeFrame *f, const NodeState &n) {
   int r = hist_amount(n.expert, learn_depth(f, n), BonusMul, BonusSub, BonusMax) +

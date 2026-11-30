@@ -432,10 +432,10 @@
   P(MalusMul, 853, 300, 2000)                                                                             \
   P(MalusSub, 235, 0, 800)                                                                                \
   P(MalusMax, 2156, 800, 5000)                                                                            \
-  /* LearnSurpriseD (30/11/2026, OFF at 0; checklist "prima di tutto" G1): the reward and penalties of a best move   */ \
-  /* that the static evaluation did not see coming (out of check, eval <= best - LearnSurpriseM) learn as from this  */ \
-  /* many plies deeper (13_learn.inc, learn_depth). Own SPRT before use.                                            */ \
-  P(LearnSurpriseD, 0, 0, 3)                                                                              \
+  /* LearnSurprise (30/11/2026, G1): the reward and penalties of a best move that the static evaluation did not see  */ \
+  /* coming (out of check, eval <= best - LearnSurpriseM) learn as from one ply deeper (13_learn.inc, learn_depth). */ \
+  /* BAKED 30/11/2026: the option LearnSurpriseD (plies added, 1 against 0: positive lean on both sockets over      */ \
+  /* 19,536 games at 8+0.08, stopped and adopted by the author) is retired; the margin stays a lever (0 = as tested).*/ \
   P(LearnSurpriseM, 0, -200, 200)                                                                         \
   /* CaptHistAtt (30/11/2026, OFF at 0; G2): the capture history split by "the opponent attacks the arrival square"  */ \
   /* in the position before the move (09_history.inc, capt_att): ordering, capture gates, reductions and learning   */ \

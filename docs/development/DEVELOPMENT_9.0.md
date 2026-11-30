@@ -223,6 +223,22 @@ line can no longer take most of a search; a stopped scan is never promoted, and 
 again in a search at the full depth unless it mates. The change was measured neutral in Elo in games and is included
 for correctness. The options stay. Bench 142488 → 136086.
 
+### 2.8 Deeper history updates after a surprise, 30 November 2026
+
+When a node finds its best move, the histories reward that move and penalise the moves tried before it, by amounts
+that grow with the depth of the node. If the static evaluation of the node, out of check, was at or below the value the
+search found, the network did not see the result coming: the best move carries information the evaluation lacked. Such
+updates are now made as from one ply deeper. The idea is in use in several engines. In the SPRT against the previous
+behaviour (UHO, 8+0.08, [−1, 2]) both sockets leaned positive; the expected gain is below what the test can separate
+from zero, and the change was adopted without the LLR closing. The margin of the test (`LearnSurpriseM`, 0) stays a
+parameter for later tuning. Bench 136086 → 269934.
+
+Two speed changes of the same day leave the tree unchanged. The repetition tests read one reversible window kept by the
+make and the null move, instead of three minima at every node; on AVX2 the slider records take 32 bytes instead of 64,
+with the slider's bit in place of twice the bit and its byte reversal computed (the lines never hold the slider's
+square, so the borrow is the same). Both were measured with hardware counters on the Xeon and the Zen 4: the AVX2
+records are faster on the Xeon and level on the Zen 4, the window is level on both with fewer instructions.
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,
