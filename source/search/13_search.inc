@@ -1586,7 +1586,7 @@ static bool capture_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQ
                          int red_depth, U64 own_pieces, bool pr_exp) {
   const int pc = move_piece(m), to = move_to(m);
   const int vk = victim_kind(td, m);
-  const int ch = td.capt_hist[pc][to][vk];
+  const int ch = td.capt_hist[capt_att(td, m)][pc][to][vk];
   if (!gives && red_depth < CaptFutMaxDepth) {
     const int fut = f->static_eval + CaptFutBase + CaptFutDepth * red_depth +
                     (piece_values_mat(td)[td.piece_on[to] & 15] + pawn_struct_adj(td, to, td.piece_on[to])) *
@@ -1745,7 +1745,7 @@ static void prunelog_move(ThreadData &td, NodeFrame *f, NodeState &n, int m, boo
   rec.disagree = n.disagree;
   rec.r = r;
   rec.victim = (int16_t)(tact ? victim_kind(td, m) : -1);
-  rec.stat = tact ? td.capt_hist[pc][to][victim_kind(td, m)]
+  rec.stat = tact ? td.capt_hist[capt_att(td, m)][pc][to][victim_kind(td, m)]
                   : (*f[-1].cont_hist)[pc][to] + (*f[-2].cont_hist)[pc][to] + pawn_row(td)[pc][to];
   rec.pieces = (int16_t)count_bits(td.occupancies[both]);
   // the quiet futility value is computed just before rules 14 and 15 for this move; for the others it is stale
@@ -1783,7 +1783,7 @@ static void pl_corr_parts(const ThreadData &td, const NodeFrame *f, const NodeSt
   const int us = td.side;
   const U64 phk = corr_phase_key(td);
   const U64 fk = corr_fifty_key(td);
-  rec.corr_pawn = corr_slot(td, td.pawn_key ^ phk ^ fk, us).pawn;
+  rec.corr_pawn = corr_slot(td, td.pawn_key ^ phk ^ fk ^ corr_queen_salt(td), us).pawn;
   rec.corr_minor = corr_slot(td, td.mm_key[0] ^ phk, us).minor;
   rec.corr_npw = corr_slot(td, td.np_key[white] ^ fk, us).np_white;
   rec.corr_npb = corr_slot(td, td.np_key[black] ^ fk, us).np_black;
@@ -2028,7 +2028,7 @@ static void ordlog_oracle(ThreadData &td, NodeFrame *f, NodeState &n, int depth0
     for (int j = 0; j < fn; j++)
       if (fmv[j] == m) { r.fate = ffate[j]; r.red = fred[j]; break; }
     if (cap || ep) {
-      r.h_capt = td.capt_hist[pc][to][vk];
+      r.h_capt = td.capt_hist[capt_att(td, m)][pc][to][vk];
     } else {
       const int key = quiet_key(m), ctx = ThreatHist && prom < 0 ? quiet_ctx_slow(td, m) : 0;
       r.h_main = qh_order(td, us, key, ctx);
@@ -2577,7 +2577,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
       continue;
     }
     f[1].in_check = gives;
-    f->hctx = (unsigned char)ctx;
+    if (!tact)   // a tactical move keeps the capture-history row step_in wrote (CaptHistAtt, 09_history.inc)
+      f->hctx = (unsigned char)ctx;
     if (CausalRed)
       f[1].refute = 0;
     new_depth += ext;
@@ -2597,7 +2598,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
       const int took = kPieceKind[u.captured_piece & 15];
       // The captured piece at its per-expert value; the move is made, so the table is the child's, whose owner
       // regime already counts the capture (28/10/2026).
-      f->stat_score = CaptStatMul * piece_values_mat(td)[u.captured_piece & 15] / 128 + td.capt_hist[pc][to][took];
+      f->stat_score =
+          CaptStatMul * piece_values_mat(td)[u.captured_piece & 15] / 128 + td.capt_hist[f->hctx & 1][pc][to][took];
     }
     else
       f->stat_score = (StatQuietW * qh_main(td, us, quiet_key(m), ctx) + StatCont1W * (*f[-1].cont_hist)[pc][to] +

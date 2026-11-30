@@ -542,7 +542,7 @@ static inline int score_tactic(const ThreadData &td, int m, int ex, int promo, i
   const int vk = victim_kind(td, m);
   const int vto = move_to(m);   // per-expert value of the victim (see.cpp) and its pawn-structure correction (see.h)
   const int vval = piece_values_mat(td)[td.piece_on[vto] & 15] + pawn_struct_adj(td, vto, td.piece_on[vto]);
-  int s = (by_exp4(ex, HtCapt0, HtCapt1, HtCapt2, HtCapt3) * td.capt_hist[move_piece(m)][move_to(m)][vk] +
+  int s = (by_exp4(ex, HtCapt0, HtCapt1, HtCapt2, HtCapt3) * td.capt_hist[capt_att(td, m)][move_piece(m)][vto][vk] +
            by_exp4(ex, HtVict0, HtVict1, HtVict2, HtVict3) * vval) / 1024;
   if (promo && promo_kind(m) == Q)
     s += promo;

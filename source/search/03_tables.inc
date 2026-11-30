@@ -276,7 +276,7 @@ static void shared_stats_reset() {
 static void thread_stats_reset(ThreadData &td) {
   fill_with(&td.quiet_hist[0][0], (size_t)2 * QH_CTX_SIZE, (int16_t)HistInitQuiet);
   fill_with(&td.low_ply_hist[0][0], (size_t)LOW_PLY_SIZE * QH_SIZE, 0);
-  fill_with(&td.capt_hist[0][0][0], (size_t)12 * 64 * 7, (int16_t)HistInitCapt);
+  fill_with(&td.capt_hist[0][0][0][0], (size_t)2 * 12 * 64 * 7, (int16_t)HistInitCapt);
   fill_with(&td.cont_corr[0][0], (size_t)(NO_PC + 1) * 64, (int16_t)HistInitContCorr);
   fill_with(&td.cont_corr_own[0][0], (size_t)12 * 64, (int16_t)HistInitContCorr);   // CorrContOwnW
   td.tt_move_hist = 0;

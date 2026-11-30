@@ -432,6 +432,15 @@
   P(MalusMul, 853, 300, 2000)                                                                             \
   P(MalusSub, 235, 0, 800)                                                                                \
   P(MalusMax, 2156, 800, 5000)                                                                            \
+  /* LearnSurpriseD (30/11/2026, OFF at 0; checklist "prima di tutto" G1): the reward and penalties of a best move   */ \
+  /* that the static evaluation did not see coming (out of check, eval <= best - LearnSurpriseM) learn as from this  */ \
+  /* many plies deeper (13_learn.inc, learn_depth). Own SPRT before use.                                            */ \
+  P(LearnSurpriseD, 0, 0, 3)                                                                              \
+  P(LearnSurpriseM, 0, -200, 200)                                                                         \
+  /* CaptHistAtt (30/11/2026, OFF at 0; G2): the capture history split by "the opponent attacks the arrival square"  */ \
+  /* in the position before the move (09_history.inc, capt_att): ordering, capture gates, reductions and learning   */ \
+  /* read the row of the move. Own SPRT before use.                                                                  */ \
+  P(CaptHistAtt, 0, 0, 1)                                                                                 \
   /* ===== BLOCK 1 - histories and move ordering. Parameters x4 = one per expert (0: <=9 pieces, 1: 10-15,      */ \
   /* 2: 16-23, 3: >=24). Every default gives the old behaviour (bench 137419). Letters = sub-blocks of           */ \
   /* docs/development/8.1/SEARCH_1_ORDERING.md; code map in docs/conceptual_maps/BLOCK_1_CODE_MAP.md. =====      */ \
@@ -1125,6 +1134,9 @@
   /* CorrPhaseQueen (17/10/2026, off = old tables): with CorrPhase on, eight regimes (piece band x queens on the  */ \
   /* board) instead of four; same tables, different key (09_history.inc, corr_phase_key). Own SPRT before use.    */ \
   P(CorrPhaseQueen, 0, 0, 1)                                                                               \
+  /* CorrPawnQueen (30/11/2026, OFF at 0; G3): the pawn correction only, split by "a queen is on the board"        */ \
+  /* (09_history.inc, corr_queen_salt), with or without CorrPhase. Own SPRT before use.                            */ \
+  P(CorrPawnQueen, 0, 0, 1)                                                                                \
   P(CorrFiftyStep, 0, 0, 50)             /* ours (05/10/2026): pawn and non-pawn correction separate     */ \
                                          /* per band of the fifty-move counter (Step plies, 0 = off)     */ \
   /* Audit of the core (05/10/2026): the adapters around the search (hash, SEE, null move, evaluation) reviewed   \

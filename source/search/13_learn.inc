@@ -99,7 +99,8 @@ struct Learner {
 
   // Capture statistic of move m (piece, target square, victim), with the capture gravity of the expert.
   void capture(int m, int amount) const {
-    hist_learn(td.capt_hist[move_piece(m)][move_to(m)][victim_kind(td, m)], amount, LIM_CAPT, hist_cgrav(ex));
+    hist_learn(td.capt_hist[capt_att(td, m)][move_piece(m)][move_to(m)][victim_kind(td, m)], amount, LIM_CAPT,
+               hist_cgrav(ex));
   }
 
   // Correction tables of the node: the structure keys (pawns, minor pieces, non-pawns of each colour), the pairs of
@@ -109,7 +110,8 @@ struct Learner {
     PROF_GUARD(prof_corr);
     const int us = td.side, g = corr_grav(ex);
     const U64 phk = corr_phase_key(td), fk = corr_fifty_key(td);
-    const U64 kp = td.pawn_key ^ phk ^ fk, km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
+    const U64 kp = td.pawn_key ^ phk ^ fk ^ corr_queen_salt(td), km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk,
+              kb = td.np_key[black] ^ fk;
     hist_learn<false>(corr_slot(td, kp, us).pawn, amount * CorrPawnUpd / 128, LIM_CORR, g);
     hist_learn<false>(corr_slot(td, km, us).minor, amount * CorrMinorUpd / 128, LIM_CORR, g);
     hist_learn<false>(corr_slot(td, kw, us).np_white, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
@@ -143,15 +145,21 @@ struct Learner {
 // The amounts of a node that found its best move: the reward by depth (with the hash-move and parent-score terms,
 // and outside the PV a share per move tried) and the penalty by depth.
 // ----------------------------------------------------------------------------
+// LearnSurpriseD (30/11/2026, OFF at 0): when the node's static evaluation (out of check) did not see the result
+// coming, at or below the best value minus LearnSurpriseM, the best move was a surprise and both the reward and the
+// penalties learn as from LearnSurpriseD plies deeper.
+static inline int learn_depth(const NodeFrame *f, const NodeState &n) {
+  return n.depth + (LearnSurpriseD && !n.in_check && f->static_eval <= n.best - LearnSurpriseM ? LearnSurpriseD : 0);
+}
 static inline int best_reward(const NodeFrame *f, const NodeState &n) {
-  int r = hist_amount(n.expert, n.depth, BonusMul, BonusSub, BonusMax) + (n.best_move == n.h.move ? BonusTTMove : 0) +
-          f[-1].stat_score / BonusPrevStatDiv;
+  int r = hist_amount(n.expert, learn_depth(f, n), BonusMul, BonusSub, BonusMax) +
+          (n.best_move == n.h.move ? BonusTTMove : 0) + f[-1].stat_score / BonusPrevStatDiv;
   if (!n.pv)
     r += (int)((long long)r * (n.n_quiets + n.n_tacts) / BonusTriedDiv);
   return r;
 }
-static inline int fail_penalty(const NodeState &n) {
-  return hist_amount(n.expert, n.depth, MalusMul, MalusSub, MalusMax);
+static inline int fail_penalty(const NodeFrame *f, const NodeState &n) {
+  return hist_amount(n.expert, learn_depth(f, n), MalusMul, MalusSub, MalusMax);
 }
 
 // (HistGrad, the listwise-ranker factors of these updates, was removed on 27/11/2026: see 01_params.inc. The updates
@@ -168,7 +176,7 @@ static inline int fail_penalty(const NodeState &n) {
 // more than one among forty in the opening.
 static void on_best_move(const Learner &L, const NodeState &n) {
   PROF_GUARD(prof_hist);
-  const int bm = n.best_move, reward = best_reward(L.f, n), penalty = fail_penalty(n);
+  const int bm = n.best_move, reward = best_reward(L.f, n), penalty = fail_penalty(L.f, n);
   if (!is_tactical(bm)) {
     L.quiet(bm, reward * by_exp4(n.expert, HlQBonus0, HlQBonus1, HlQBonus2, HlQBonus3) / 1024, n.best_ctx);
     const int decay = by_exp4(n.expert, HlQDecay0, HlQDecay1, HlQDecay2, HlQDecay3);
@@ -234,7 +242,7 @@ static void on_node_outcome(ThreadData &td, NodeFrame *f, const NodeState &n) {
   if (!n.prior_capture)
     on_prior_refuted(L, n);
   else
-    hist_learn(td.capt_hist[prev_piece_idx(td, f, n.prev_to)][n.prev_to][f[-1].captured % 6],
+    hist_learn(td.capt_hist[f[-1].hctx & 1][prev_piece_idx(td, f, n.prev_to)][n.prev_to][f[-1].captured % 6],
                by_exp4(n.expert, PrCapt0, PrCapt1, PrCapt2, PrCapt3), LIM_CAPT, hist_cgrav(n.expert));
 }
 

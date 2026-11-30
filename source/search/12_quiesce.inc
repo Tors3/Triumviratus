@@ -275,6 +275,9 @@ static inline bool checks_before(ThreadData &td, MoveSafety &s, int m) {
 // legal (15/10/2026): the move comes from a list of the legal generator (queue_move_legal), so the make skips the king
 // test even in check.
 static inline bool step_in(ThreadData &td, NodeFrame *f, int m, UndoInfo &u, bool legal = false) {
+  // CaptHistAtt (09_history.inc): the capture-history row of a tactical move, from the position before it; kept in
+  // the frame's hctx (0 for every move while the lever is off). The search's move loop keeps it for its tactical moves.
+  const int catt = is_tactical(m) ? capt_att(td, m) : 0;
   td.repetition_table[++td.repetition_index] = td.hash_key;
   td.ply++;
   // (04/10/2026) Legality decided once is used only where it is complete: with the king NOT in check legal_before
@@ -312,7 +315,7 @@ static inline bool step_in(ThreadData &td, NodeFrame *f, int m, UndoInfo &u, boo
   }
   td.nodes++;
   f->move = m;
-  f->hctx = 0;   // ThreatHist: the search's move loop rewrites it for its quiet moves
+  f->hctx = (unsigned char)catt;   // ThreatHist: the search's move loop rewrites it for its quiet moves
   f->captured = u.captured_piece;
   f->cont_hist = &follow_of(td)[f->in_check][is_tactical(m)][move_piece(m)][move_to(m)];
   f->cont_corr = &cont_corr_of(td)[move_piece(m)][move_to(m)];
@@ -556,7 +559,7 @@ __attribute__((always_inline)) static inline bool qs_worth(ThreadData &td, const
   // about -208), so QsSeeCorr goes well above 1024 (03/11/2026: on the last test only, x16 left the bench unchanged).
   int ease = 0;
   if (QsSeeHist && is_tactical(m))
-    ease += td.capt_hist[move_piece(m)][move_to(m)][victim_kind(td, m)] * QsSeeHist / 65536;
+    ease += td.capt_hist[capt_att(td, m)][move_piece(m)][move_to(m)][victim_kind(td, m)] * QsSeeHist / 65536;
   if (QsSeeCorr)
     ease += std::min(w.corr_abs * QsSeeCorr / 1024, 256);
   // A plain capture: no check, no promotion, not a recapture, and a futility base that is a real value.

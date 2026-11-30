@@ -260,7 +260,7 @@ struct alignas(128) ThreadData {
     // History of this thread (the continuation, pawn and correction histories are shared: see 09_history.inc)
     int16_t    quiet_hist[2][QH_CTX_SIZE];
     int16_t    low_ply_hist[LOW_PLY_SIZE][QH_SIZE];
-    int16_t    capt_hist[12][64][7];
+    int16_t    capt_hist[2][12][64][7];   // [arrival square attacked (CaptHistAtt, 09_history.inc)][piece][to][victim]
     PieceToRow cont_corr[NO_PC + 1][64];
     PieceToRow cont_corr_own[12][64];   // CorrContOwnW (24/11/2026): our move at -4 x our move at -2, per thread
     // (tt_move_hist and the network handle with its stack: in the hot block above, 25/11/2026.)

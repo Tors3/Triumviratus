@@ -211,6 +211,14 @@ static constexpr signed char kPieceKind[16] = {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 
 static inline int  victim_kind(const ThreadData &td, int m) {
   return kPieceKind[td.piece_on[move_to(m)] & 15];
 }
+// CaptHistAtt (30/11/2026, OFF at 0; checklist "prima di tutto" G2): the capture history has a second half for the
+// captures whose arrival square the opponent attacks, in the position before the move (the capturing piece can be
+// taken back there). Row 0 = the square is not attacked, and every capture while the lever is off: the old table.
+// The search stores the row of the move it makes in its frame's hctx byte (ThreatHist context, always 0 for a
+// tactical move), so the child reads it for the parent's capture without a new test.
+static inline int capt_att(const ThreadData &td, int m) {
+  return CaptHistAtt && td_is_square_attacked(const_cast<ThreadData &>(td), move_to(m), td.side ^ 1) ? 1 : 0;
+}
 
 // ============================================================================
 // --- C2 signals for the search (agent A) --- (21/10/2026)
@@ -648,13 +656,20 @@ static inline U64 corr_fifty_key(const ThreadData &td) {
                                    0x8408B9E4AF9644A9ULL, 0x10A6D573C576C901ULL, 0x5DDBAD22D85BAB7BULL};
   return CorrFiftyStep ? keys[std::min(td.fifty / CorrFiftyStep, 15)] : 0;
 }
+// CorrPawnQueen (30/11/2026, OFF at 0; checklist "prima di tutto" G3): the pawn correction only, split by "a queen is
+// on the board" (either colour). The same pawn structure is misjudged differently with and without queens (king
+// shelter, passed pawns); the minor and non-pawn tables keep one key. CorrPhaseQueen (17/10) splits the pawn and
+// minor tables together inside the piece bands; this one is independent of CorrPhase. Same table, another key.
+static inline U64 corr_queen_salt(const ThreadData &td) {
+  return CorrPawnQueen && (td.bitboards[Q] | td.bitboards[q]) ? 0x6A09E667F3BCC909ULL : 0;
+}
 
 static int corr_signal(const ThreadData &td, const NodeFrame *f) {
   PROF_GUARD(prof_corr);
   const int us = td.side;
   const U64 phk = corr_phase_key(td);
   const U64 fk = corr_fifty_key(td);
-  const U64 kp = td.pawn_key ^ phk ^ fk, km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
+  const U64 kp = td.pawn_key ^ phk ^ fk ^ corr_queen_salt(td), km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
   const int pawn = corr_slot(td, kp, us).pawn;
   const int minor = corr_slot(td, km, us).minor;
   const int npw = corr_slot(td, kw, us).np_white;
