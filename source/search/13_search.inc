@@ -813,9 +813,11 @@ static TRIUMV_SEARCH_CC int node_open(ThreadData &td, NodeFrame *f, NodeState &n
     n.c2_asym = e_us != e_them;
   }
   n.c2_imb = 0;
-  if (td.smp_aff_on) {   // SmpAff: regime = mean of the two experts of the node (c2_experts_td: one nibble per side)
-    const int pair = c2_experts_td(td), regime = ((pair & 15) + (pair >> 4 & 15)) / 2;
-    n.aff = regime >= td.smp_aff_lo && regime <= td.smp_aff_hi;
+  if (td.smp_aff_on) {   // SmpAff: material phase of the node, minor 1, rook 2, queen 4 (24 at the start)
+    const U64 *bb = td.bitboards;
+    const int phase = count_bits(bb[N] | bb[N + 6] | bb[B] | bb[B + 6]) + 2 * count_bits(bb[R] | bb[R + 6]) +
+                      4 * count_bits(bb[Q] | bb[Q + 6]);
+    n.aff = phase >= td.smp_aff_lo && phase <= td.smp_aff_hi;
   } else
     n.aff = false;
   if (C2SameRegImp)   // C2 idea 7 (regime selectivity): the expert pair of this node, for the comparisons of its children

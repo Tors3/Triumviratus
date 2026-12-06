@@ -189,7 +189,7 @@ struct alignas(128) ThreadData {
     int  last_pv_len;
     int  opt[2];                      // optimism of this thread (white side, black)
     int  root_side;                   // colour to move at the root (Contempt)
-    bool smp_aff_on = false;          // SmpAff: this helper searches wider in the material regimes smp_aff_lo..hi
+    bool smp_aff_on = false;          // SmpAff: this helper searches wider in the material phase smp_aff_lo..hi
     int  smp_aff_lo = 0, smp_aff_hi = -1;
     int  draw_defend;                 // DrawDefend: draw value for the root colour in this search
     int  contempt_ahead;              // ContemptAhead (R19): draw value against the root colour in this search

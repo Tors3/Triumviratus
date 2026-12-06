@@ -807,18 +807,17 @@ static void deepen(ThreadData &td) {
   nn_thread_router(SmpRouteShift && (td.thread_id & 1));
   root->in_check = td_is_square_attacked(td, get_ls1b_index(td.bitboards[td.side == white ? K : k]), td.side ^ 1);
   td.root_side = td.side;   // Contempt: the draw is worth less for the side to move at the root
-  // SmpAff (01_params.inc): the helpers split the material regimes of the network into as many contiguous groups as
-  // there are helpers, at most one regime per helper (04/11/2026, author); past that the groups repeat. Lex Hortensia
-  // has 6 experts (consilium/cn.h NEXPERTS), so 6 regimes (06/12/2026: the first form split 8, the regimes of
-  // Consilium Plebis, and with Lex the third helper at 4 threads never reached its group 6-7). Group g covers
-  // ceil(6g/G)..ceil(6(g+1)/G)-1: 3 helpers (4 threads) get 0-1, 2-3, 4-5; 6 helpers (7 threads) one regime each; from 8
-  // threads the extra helpers repeat the groups from regime 0. The main thread has none and searches as before.
-  constexpr int kAffRegimes = 6;
-  td.smp_aff_on = SmpAff && num_threads > 1 && td.thread_id > 0;
+  // SmpAff (01_params.inc): the helpers take turns in a cycle of three roles (06/12/2026, author): a helper with no band,
+  // which differs from the main thread only as every helper does, then one for the bands of the material phase where the
+  // games are decided, 21-24 and 13-20 (phase: minor 1, rook 2, queen 4, 24 at the start). Helpers 1, 4, 7, ... have no
+  // band, 2, 5, 8, ... take 21 and above (promotions included), 3, 6, 9, ... take 13-20; the endgames (12 and below) get
+  // none. The main thread has none and searches as before. Earlier forms split the material regimes of the network
+  // (the 8 of Consilium Plebis, then the 6 experts of Lex Hortensia).
+  td.smp_aff_on = SmpAff && td.thread_id > 0 && (td.thread_id - 1) % 3 != 0;
   if (td.smp_aff_on) {
-    const int groups = std::min(num_threads - 1, kAffRegimes), g = (td.thread_id - 1) % groups;
-    td.smp_aff_lo = (kAffRegimes * g + groups - 1) / groups;
-    td.smp_aff_hi = (kAffRegimes * (g + 1) + groups - 1) / groups - 1;
+    const bool top = (td.thread_id - 1) % 3 == 1;
+    td.smp_aff_lo = top ? 21 : 13;
+    td.smp_aff_hi = top ? 255 : 20;
   }
   // DrawDefend: from the score with which the previous move closed (fixed for the whole search and the same for all the
   // threads; recomputing it at every iteration would turn it off as soon as the search finds the draw it was looking for).
