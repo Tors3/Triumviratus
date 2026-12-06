@@ -815,6 +815,9 @@ static void deepen(ThreadData &td) {
   // (the 8 of Consilium Plebis, the mean of the 6 experts of Lex Hortensia) and bands of material phase.
   td.smp_aff_on = SmpAff && td.thread_id > 0 && (td.thread_id - 1) % 3 != 0;
   td.smp_aff_role = td.smp_aff_on ? (td.thread_id - 1) % 3 : 0;
+  // SmpSac (01_params.inc, 06/12/2026, author): from 5 threads helper 4, which in the cycle above has no role, becomes
+  // the one helper that neither prunes nor reduces the sacrifices. Only one, never repeated with more threads.
+  td.smp_sac = SmpSac && num_threads >= 5 && td.thread_id == 4;
   // DrawDefend: from the score with which the previous move closed (fixed for the whole search and the same for all the
   // threads; recomputing it at every iteration would turn it off as soon as the search finds the draw it was looking for).
   td.draw_defend = 0;

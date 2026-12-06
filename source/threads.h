@@ -191,6 +191,7 @@ struct alignas(128) ThreadData {
     int  root_side;                   // colour to move at the root (Contempt)
     bool smp_aff_on = false;          // SmpAff: this helper searches wider in the expert pairs of its role
     int  smp_aff_role = 0;            // 1: both sides in the queen middlegame expert, 2: a side in the two-rook expert
+    bool smp_sac = false;             // SmpSac: the helper that neither prunes nor reduces the sacrifices
     int  draw_defend;                 // DrawDefend: draw value for the root colour in this search
     int  contempt_ahead;              // ContemptAhead (R19): draw value against the root colour in this search
     int  contempt_opp = 0;            // ContemptOpp: the same, against an opponent that has been erring

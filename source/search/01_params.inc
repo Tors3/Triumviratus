@@ -377,6 +377,11 @@
   /*  Consilium Plebis, 4 threads, 10+0.1 without HT): +2.74 +- 5.03 / 4,188 (SPRT paused). Needs 3 threads or more.  */ \
   P(SmpAff, 0, 0, 1)                                                                                      \
   P(SmpAffLmr, 512, -4096, 4096)                                                                          \
+  /* SmpSac (06/12/2026, the author's idea, OFF): from 5 threads one helper, helper 4, neither prunes nor reduces    */ \
+  /*  the sacrifices, the moves that lose material on the exchange (static exchange below 0); their reduction is   */ \
+  /*  capped at SmpSacLmr/1024 of a ply. One helper only, never repeated (14_deepen.inc, 13_search.inc).           */ \
+  P(SmpSac, 0, 0, 1)                                                                                      \
+  P(SmpSacLmr, 0, 0, 4096)                                                                                \
   /* SmpRouteShift (21/10/2026, ours; idea 9 of docs/rete/C2_IDEE_FABLE_2026-10-21.md; Consilium Plebis builds only; OFF, */ \
   /*  SPRT pending): the odd helper threads evaluate with the routing table shifted by this many material classes   */ \
   /*  (negative = toward less material, "one trade ahead"; experts clamped to 0..7), so the threads search with a   */ \

@@ -2525,7 +2525,10 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
     // PassNoPrune (S1): an advanced passed pawn move skips the move pruning only (the reduction is unchanged)
     const bool keep_passer = PassNoPrune && advanced_passer(td, m);
     const int ctx = tact ? 0 : quiet_ctx(q, m);   // ThreatHist: 0 if off
-    if (!passer && !keep_passer && skip_move<AN>(td, f, n, q, m, tact, gives, r, ctx)) {
+    // SmpSac (01_params.inc): in the one sacrifice helper a move that loses material on the exchange is a sacrifice; it
+    // is never pruned, and below its reduction is capped.
+    const bool sac = td.smp_sac && !see_holds(td, m, 0);
+    if (!passer && !keep_passer && !sac && skip_move<AN>(td, f, n, q, m, tact, gives, r, ctx)) {
 #ifdef TRIUMV_PRUNELOG
       if (!AN && prunelog_move_pick(td.thread_id, pl_rule))
         prunelog_move<AN>(td, f, n, m, tact, gives, r, gen_legal);
@@ -2635,6 +2638,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
       else if (gd_style == 2 && !tact && !gives && n.depth > 8)
         r += 80;
     }
+    if (sac)   // SmpSac: after every other term, a sacrifice is reduced by at most SmpSacLmr/1024 of a ply (0: not reduced)
+      r = std::min(r, (int)SmpSacLmr);
 
 #ifdef TRIUMV_REDLOG
     // Block 2 data (18/10/2026): the features of a sampled reduced move, the reduction it gets and, written after its
