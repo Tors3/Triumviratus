@@ -371,9 +371,9 @@
   P(SmpAspStep, 1, 0, 8)                                                                                  \
   P(SmpSkew, 0, 0, 3)                                                                                     \
   /* SmpAff (SMP-2, the author's direction, ours in this form; restored 04/11/2026 from the innovation code of 01/11,  */ \
-  /*  OFF): the helpers split the 8 material regimes (mean of the two Consilium Plebis experts) into up to 8 groups, */ \
-  /*  0-2 / 3-5 / 6-7 at 4 threads, one regime each from 9 threads (14_deepen.inc), and each reduces SmpAffLmr/1024  */ \
-  /*  of a ply less in the nodes of its group. 4 threads,                                                             */ \
+  /*  OFF): the helpers split the 6 material regimes (mean of the two experts of Lex Hortensia) into up to 6 groups,  */ \
+  /*  0-1 / 2-3 / 4-5 at 4 threads, one regime each from 7 threads (14_deepen.inc), and each reduces SmpAffLmr/1024  */ \
+  /*  of a ply less in the nodes of its group. With the 8 regimes of Consilium Plebis, 4 threads,                     */ \
   /*  10+0.1 without HT: +2.74 +- 5.03 / 4,188 (SPRT paused, LLR +0.54). At one thread it cannot act.                */ \
   P(SmpAff, 0, 0, 1)                                                                                      \
   P(SmpAffLmr, 512, -4096, 4096)                                                                          \

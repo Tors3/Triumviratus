@@ -807,15 +807,18 @@ static void deepen(ThreadData &td) {
   nn_thread_router(SmpRouteShift && (td.thread_id & 1));
   root->in_check = td_is_square_attacked(td, get_ls1b_index(td.bitboards[td.side == white ? K : k]), td.side ^ 1);
   td.root_side = td.side;   // Contempt: the draw is worth less for the side to move at the root
-  // SmpAff (01_params.inc): the helpers split the 8 material regimes into as many contiguous groups as there are
-  // helpers, at most 8 (04/11/2026, author); past 8 helpers the groups repeat. Group g covers ceil(8g/G)..ceil(8(g+1)/G)-1,
-  // so 3 helpers (4 threads) keep the measured 0-2, 3-5, 6-7, 7 helpers get 0-1, 2, 3, ..., 7, and 15 one regime each,
-  // twice. The main thread has none.
+  // SmpAff (01_params.inc): the helpers split the material regimes of the network into as many contiguous groups as
+  // there are helpers, at most one regime per helper (04/11/2026, author); past that the groups repeat. Lex Hortensia
+  // has 6 experts (consilium/cn.h NEXPERTS), so 6 regimes (06/12/2026: the first form split 8, the regimes of
+  // Consilium Plebis, and with Lex the third helper at 4 threads never reached its group 6-7). Group g covers
+  // ceil(6g/G)..ceil(6(g+1)/G)-1: 3 helpers (4 threads) get 0-1, 2-3, 4-5; 6 helpers (7 threads) one regime each; from 8
+  // threads the extra helpers repeat the groups from regime 0. The main thread has none and searches as before.
+  constexpr int kAffRegimes = 6;
   td.smp_aff_on = SmpAff && num_threads > 1 && td.thread_id > 0;
   if (td.smp_aff_on) {
-    const int groups = std::min(num_threads - 1, 8), g = (td.thread_id - 1) % groups;
-    td.smp_aff_lo = (8 * g + groups - 1) / groups;
-    td.smp_aff_hi = (8 * (g + 1) + groups - 1) / groups - 1;
+    const int groups = std::min(num_threads - 1, kAffRegimes), g = (td.thread_id - 1) % groups;
+    td.smp_aff_lo = (kAffRegimes * g + groups - 1) / groups;
+    td.smp_aff_hi = (kAffRegimes * (g + 1) + groups - 1) / groups - 1;
   }
   // DrawDefend: from the score with which the previous move closed (fixed for the whole search and the same for all the
   // threads; recomputing it at every iteration would turn it off as soon as the search finds the draw it was looking for).
