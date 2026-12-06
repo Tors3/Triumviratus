@@ -371,9 +371,9 @@
   P(SmpAspStep, 1, 0, 8)                                                                                  \
   P(SmpSkew, 0, 0, 3)                                                                                     \
   /* SmpAff (SMP-2, the author's direction, ours in this form; restored 04/11/2026 from the innovation code of 01/11,  */ \
-  /*  OFF): the helpers cycle through three roles, no band / material phase 21-24 / phase 13-20 (minor 1, rook 2,      */ \
-  /*  queen 4; 14_deepen.inc), and a helper reduces SmpAffLmr/1024 of a ply less in the nodes of its band. At 4        */ \
-  /*  threads: one helper with no band, one per band. The endgames have no band. Earlier form (8 regimes of          */ \
+  /*  OFF): the helpers cycle through three roles, none / both sides in the queen middlegame expert / a side in the   */ \
+  /*  two-rook expert of Lex Hortensia (14_deepen.inc, 13_search.inc), and a helper reduces SmpAffLmr/1024 of a ply   */ \
+  /*  less in the nodes of its role. At 4 threads: one helper with no role, one per role. Earlier form (8 regimes of  */ \
   /*  Consilium Plebis, 4 threads, 10+0.1 without HT): +2.74 +- 5.03 / 4,188 (SPRT paused). Needs 3 threads or more.  */ \
   P(SmpAff, 0, 0, 1)                                                                                      \
   P(SmpAffLmr, 512, -4096, 4096)                                                                          \

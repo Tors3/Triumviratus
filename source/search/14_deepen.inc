@@ -807,18 +807,14 @@ static void deepen(ThreadData &td) {
   nn_thread_router(SmpRouteShift && (td.thread_id & 1));
   root->in_check = td_is_square_attacked(td, get_ls1b_index(td.bitboards[td.side == white ? K : k]), td.side ^ 1);
   td.root_side = td.side;   // Contempt: the draw is worth less for the side to move at the root
-  // SmpAff (01_params.inc): the helpers take turns in a cycle of three roles (06/12/2026, author): a helper with no band,
-  // which differs from the main thread only as every helper does, then one for the bands of the material phase where the
-  // games are decided, 21-24 and 13-20 (phase: minor 1, rook 2, queen 4, 24 at the start). Helpers 1, 4, 7, ... have no
-  // band, 2, 5, 8, ... take 21 and above (promotions included), 3, 6, 9, ... take 13-20; the endgames (12 and below) get
-  // none. The main thread has none and searches as before. Earlier forms split the material regimes of the network
-  // (the 8 of Consilium Plebis, then the 6 experts of Lex Hortensia).
+  // SmpAff (01_params.inc): the helpers take turns in a cycle of three roles (06/12/2026, author): a helper with no
+  // experts, which differs from the main thread only as every helper does, then one for each group of expert pairs of
+  // the network where the games are decided: role 1 both sides in the queen middlegame expert, role 2 a side in the
+  // queenless two-rook expert (13_search.inc). Helpers 1, 4, 7, ... have no role, 2, 5, 8, ... role 1, 3, 6, 9, ...
+  // role 2. The main thread has none and searches as before. Earlier forms split the material regimes of the network
+  // (the 8 of Consilium Plebis, the mean of the 6 experts of Lex Hortensia) and bands of material phase.
   td.smp_aff_on = SmpAff && td.thread_id > 0 && (td.thread_id - 1) % 3 != 0;
-  if (td.smp_aff_on) {
-    const bool top = (td.thread_id - 1) % 3 == 1;
-    td.smp_aff_lo = top ? 21 : 13;
-    td.smp_aff_hi = top ? 255 : 20;
-  }
+  td.smp_aff_role = td.smp_aff_on ? (td.thread_id - 1) % 3 : 0;
   // DrawDefend: from the score with which the previous move closed (fixed for the whole search and the same for all the
   // threads; recomputing it at every iteration would turn it off as soon as the search finds the draw it was looking for).
   td.draw_defend = 0;

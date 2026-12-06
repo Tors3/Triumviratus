@@ -813,11 +813,13 @@ static TRIUMV_SEARCH_CC int node_open(ThreadData &td, NodeFrame *f, NodeState &n
     n.c2_asym = e_us != e_them;
   }
   n.c2_imb = 0;
-  if (td.smp_aff_on) {   // SmpAff: material phase of the node, minor 1, rook 2, queen 4 (24 at the start)
-    const U64 *bb = td.bitboards;
-    const int phase = count_bits(bb[N] | bb[N + 6] | bb[B] | bb[B + 6]) + 2 * count_bits(bb[R] | bb[R + 6]) +
-                      4 * count_bits(bb[Q] | bb[Q + 6]);
-    n.aff = phase >= td.smp_aff_lo && phase <= td.smp_aff_hi;
+  if (td.smp_aff_on) {   // SmpAff: the expert pair of the node (c2_experts_td: one nibble per side). In the routing of
+    // Lex Hortensia expert 5 is a side with the queen and most of its pieces, expert 4 a side with two rooks and no queen.
+    // In 3,000 games at 8+0.08 the pair 5-5 is 44% of the positions and 64% of the moments where a game was decided,
+    // the pair 4-4 8% and 10%; asymmetric pairs and the moves that change an expert fall below their share.
+    constexpr int kAffQueenMg = 5, kAffTwoRooks = 4;
+    const int pair = c2_experts_td(td), ew = pair & 15, eb = pair >> 4 & 15;
+    n.aff = td.smp_aff_role == 1 ? ew == kAffQueenMg && eb == kAffQueenMg : ew == kAffTwoRooks || eb == kAffTwoRooks;
   } else
     n.aff = false;
   if (C2SameRegImp)   // C2 idea 7 (regime selectivity): the expert pair of this node, for the comparisons of its children
