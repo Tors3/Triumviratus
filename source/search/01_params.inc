@@ -1889,7 +1889,6 @@
   P(SmpLmrNoise, 0, 0, 256)              /* LMR noise per thread, +-this in 1024ths of a ply                  */ \
   P(SmpPvHash, 0, 0, 1)                  /* PV node: lower bound in the hash at every alpha raise             */ \
   P(SmpNullOdd, 0, 0, 2)                 /* odd threads: null move reduced by this many plies less             */ \
-  P(SmpContCorr, 0, 0, 1)                /* continuation correction shared by the threads of a node           */ \
   /* -- singular family (S2) --                                                                                      */ \
   P(SingExact, 0, 0, 256)                /* exact hash bound: singular margin units removed                   */ \
   P(SingDropHash, 0, 0, 1)               /* exclusion value above the hash value: no LMR bonus, no negative extension (R23) */ \

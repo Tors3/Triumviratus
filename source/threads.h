@@ -197,7 +197,7 @@ struct alignas(128) ThreadData {
     int  contempt_opp = 0;            // ContemptOpp: the same, against an opponent that has been erring
     int  asp_prev_best = 0;           // AspStable (R19): best root move of the previous iteration
     int  asp_stable = 0;              //   iterations in a row with that best move
-    void* st_cont_corr = nullptr;     // SmpContCorr (R19): the shared continuation-correction table of the node's copy
+    void* st_cont_corr = nullptr;     // the continuation-correction table the node's threads share (several threads)
     int  c2_conv_root;                // C2ConvRoot: conversion decided at the root (+1 / -1 for the root side, 0 = none)
     int  deep_w;                      // weight 0..1024 of the Deep* terms for the current iteration
     // Analysis mode (09/10/2026, search/01_params.inc): EFFECTIVE values for the current iteration, already

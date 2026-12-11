@@ -67,7 +67,7 @@ struct SharedStats {
   // One block [2][2][NO_PC + 1][64] per NUMA copy (follow_of(td) is the copy of the thread's node).
   PieceToRow (*follow)[2][NO_PC + 1][64] = nullptr;
   PieceToRow* pawn_rows = nullptr;      // [pawn-structure index]
-  PieceToRow (*cont_corr)[64] = nullptr;   // SmpContCorr (R19): continuation correction, one [NO_PC + 1][64] per copy
+  PieceToRow (*cont_corr)[64] = nullptr;   // continuation correction of several threads, one [NO_PC + 1][64] per copy
   CorrSlot  (*corr)[2] = nullptr;       // [key index][side to move]
   int16_t   (*corr_x)[2] = nullptr;     // CorrExpertW: pawns per expert, on top of the shared one [index][side]
   U64 pawn_mask = 0;
@@ -93,14 +93,16 @@ static SharedStats g_stats;
 // sched_setaffinity, mbind for the handle; not yet measured on a multi-node Linux machine).
 // ============================================================================
 static inline U64 pawn_rows_node() { return (g_stats.pawn_mask + 1) >> g_stats.node_bits; }
-// The continuation rows of thread td (its node's block).
-// The continuation-correction rows a thread uses: its own table, or with SmpContCorr (R19 S1.5) and several
-// threads the table its node's threads share, as they already share the pawn, minor and non-pawn corrections.
+// The continuation-correction rows a thread uses: with several threads the table its node's threads share, as they
+// already share the pawn, minor and non-pawn corrections; with one thread its own table, so the tree of one thread
+// is unchanged. Shared since 11/12/2026 (was the SmpContCorr option, off): self-play at 8 threads, 2+0.02,
+// +3.29 +- 2.72 over 15,002 games, both sockets positive.
 static inline PieceToRow (*cont_corr_of(ThreadData &td))[64] {
-  if (SmpContCorr && num_threads > 1 && td.st_cont_corr)
+  if (num_threads > 1 && td.st_cont_corr)
     return static_cast<PieceToRow (*)[64]>(td.st_cont_corr);
   return td.cont_corr;
 }
+// The continuation rows of thread td (its node's block).
 static inline PieceToRow (*follow_of(const ThreadData &td))[2][NO_PC + 1][64] {
   return static_cast<PieceToRow (*)[2][NO_PC + 1][64]>(td.st_follow);
 }

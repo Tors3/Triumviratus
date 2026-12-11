@@ -239,6 +239,16 @@ with the slider's bit in place of twice the bit and its byte reversal computed (
 square, so the borrow is the same). Both were measured with hardware counters on the Xeon and the Zen 4: the AVX2
 records are faster on the Xeon and level on the Zen 4, the window is level on both with fewer instructions.
 
+### 2.9 Continuation correction shared by the threads, 11 December 2026
+
+The correction of the static evaluation keyed by the moves two and four plies back was the last correction table each
+thread kept for itself; the pawn, minor-piece and non-pawn corrections were already shared by the threads of a NUMA
+node. With several threads it is now shared in the same way, so what one thread learns about the errors of the
+evaluation is read by the others. With one thread nothing changes. The idea is in use in several engines. In self-play
+at 8 threads (UHO, 2+0.02, [−1, 2]) it gained +3.29 ± 2.72 Elo over 15,002 games, with both sockets positive; the
+test was stopped at that count and the change adopted. The option of the test (`SmpContCorr`) is retired. Bench
+unchanged (269934).
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,
