@@ -211,14 +211,6 @@ static constexpr signed char kPieceKind[16] = {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 
 static inline int  victim_kind(const ThreadData &td, int m) {
   return kPieceKind[td.piece_on[move_to(m)] & 15];
 }
-// CaptHistAtt (30/11/2026, OFF at 0; checklist "prima di tutto" G2): the capture history has a second half for the
-// captures whose arrival square the opponent attacks, in the position before the move (the capturing piece can be
-// taken back there). Row 0 = the square is not attacked, and every capture while the lever is off: the old table.
-// The search stores the row of the move it makes in its frame's hctx byte (ThreatHist context, always 0 for a
-// tactical move), so the child reads it for the parent's capture without a new test.
-static inline int capt_att(const ThreadData &td, int m) {
-  return CaptHistAtt && td_is_square_attacked(const_cast<ThreadData &>(td), move_to(m), td.side ^ 1) ? 1 : 0;
-}
 
 // ============================================================================
 // --- C2 signals for the search (agent A) --- (21/10/2026)
@@ -340,14 +332,6 @@ static inline int c2_pk_skip_after(const ThreadData &td, int m) {
   const int pc = move_piece(m);
   bb[pc] ^= (1ULL << move_from(m)) | (1ULL << move_to(m));
   return -nn_pk_skip(td.nnpos, bb, td.side != white);
-}
-// Pawn break (28/10/2026, ours; BreakOrder/BreakRed/BreakPrune, 01_params.inc): a quiet pawn push of the side to move
-// (no capture, no promotion) that attacks an enemy pawn from its new square, in any structure. Asked before the move is
-// made (td.side is the mover).
-static inline bool pawn_break(const ThreadData &td, int m) {
-  if (kPieceKind[move_piece(m)] != P || get_move_capture(m) || get_move_promoted(m))
-    return false;
-  return (pawn_attacks[td.side][move_to(m)] & td.bitboards[td.side == white ? p : P]) != 0;
 }
 // C2PawnHist: constant per expert mixed into the key of the pawn-structure history (1 = expert of the side to move,
 // 2 = pair of experts). One salt per expert, as CorrPhase has one per band for the corrections.
@@ -510,52 +494,30 @@ static inline void hist_learn(int &e, int bonus, int limit, int grav) {
   e = (int)((long long)e + b - pull);
 }
 
-// Amount of a reward or penalty at depth d: min(mul*d - sub + q*d*d/64, cap), q per expert (HlDepthQ; 0 = the old
-// linear form). Every reward and penalty by depth comes from here.
-static inline int hist_amount(int e, int depth, int mul, int sub, int cap) {
-  const int q = by_exp4(e, HlDepthQ0, HlDepthQ1, HlDepthQ2, HlDepthQ3);
-  return std::min(mul * depth - sub + q * depth * depth / 64, cap);
+// Amount of a reward or penalty at depth d: min(mul*d - sub, cap). Every reward and penalty by depth comes from here.
+static inline int hist_amount(int, int depth, int mul, int sub, int cap) {
+  return std::min(mul * depth - sub, cap);
 }
 
 // The updates themselves (continuations, the quiet set, captures, corrections) and the events that call them are in
 // 13_learn.inc (C5a, 27/10/2026).
 
 // ============================================================================
-// QUIET HISTORY BY THREAT CONTEXT (ThreatHist, block 1 of 8.1)
-// The same quiet move means different things when the piece escapes a threat or walks into one. Context, two bits:
-// 1 = the from-square is threatened, 2 = the to-square is. Threatened = attacked by an enemy piece of lower value
-// (the attack that costs material even on a defended square): for a pawn a pawn, for a knight or bishop a pawn, for a
-// rook a minor piece or a pawn, for a queen also a rook. The king and promotions have no context. The maps are the
-// ones score_quiets already builds (MoveQueue::menace); a single move (hash move, evasions) asks the squares.
-// Origin: indexing the quiet history by threats is a known idea in other engines. Ours: the
-// lower-value context, the factored form and the weights.
-//
-// Factored form: the flat table (index key) receives every update; three correction tables, one per context, learn
-// only how the move does in that context against its flat history. The ordering reads the sum (qh_order); the
-// reductions and the history pruning read the flat table only (qh_main), so their parameters keep their meaning.
-// ThreatCtxW = weight of the correction in the ordering, ThreatCtxUpd = scale of its update (/1024).
-// ThreatHist 0 = no context (ctx is always 0: flat table only, bench 137419); 1-3 = factored form (3 is used by the
-// tuning runs and tests, bench 270429).
-//
-// History: 16/10/2026, the earlier form with separate tables per context lost (H0, -3.32 +- 1.93 over 33,510 games at
-// 8+0.08): its context repeated the lesser[] map of the fixed threat term, it split the updates of a move over four
-// tables, and it also entered the reductions and the history pruning. Factored form after a short SPSA: -0.89 +- 4.25
-// over 6,626 games. The separate-table forms (1, and 2 = any attacker) were removed on 17/10/2026.
-static inline int qh_order(const ThreadData &td, int side, int key, int ctx) {
-  const int16_t *h = td.quiet_hist[side];
-  return h[key] + (ctx ? h[QH_SIZE + ((ctx - 1) << 12) + key] * ThreatCtxW / 1024 : 0);
-}
-static inline int qh_main(const ThreadData &td, int side, int key, int) {
+// QUIET HISTORY: one flat table per side, index key = from | to<<6 | promotion type<<12. (The threat-context
+// correction tables of ThreatHist, block 1 of 8.1, were retired on 11/12/2026.)
+static inline int qh_order(const ThreadData &td, int side, int key) {
   return td.quiet_hist[side][key];
 }
-static inline void qh_push(ThreadData &td, int side, int key, int ctx, int bonus, int grav) {
-  int16_t *h = td.quiet_hist[side];
-  hist_learn(h[key], bonus, LIM_QUIET, grav);
-  if (ctx)
-    hist_learn(h[QH_SIZE + ((ctx - 1) << 12) + key], bonus * ThreatCtxUpd / 1024, LIM_QUIET, grav);
+static inline int qh_main(const ThreadData &td, int side, int key) {
+  return td.quiet_hist[side][key];
+}
+static inline void qh_push(ThreadData &td, int side, int key, int bonus, int grav) {
+  hist_learn(td.quiet_hist[side][key], bonus, LIM_QUIET, grav);
 }
 
-// Is square sq threatened for our piece of type pt? Same definition as the maps of score_quiets, node occupancy.
+// Is square sq threatened for our piece of type pt? Attacked by an enemy piece of lower value (for a pawn a pawn, for
+// a knight or bishop a pawn, for a rook a minor piece or a pawn, for a queen also a rook), node occupancy. Read by the
+// futility by move class (FutThr*, 13_search.inc) when the queue's maps are not built yet.
 static inline bool square_menaced(const ThreadData &td, int sq, int pt) {
   const int us = td.side, eoff = us == white ? 6 : 0;
   const U64 occ = td.occupancies[both];
@@ -568,16 +530,6 @@ static inline bool square_menaced(const ThreadData &td, int sq, int pt) {
   if ((knight_attacks[sq] & en) || (get_bishop_attacks(sq, occ) & eb))
     return true;
   return pt == Q && (get_rook_attacks(sq, occ) & er);
-}
-
-// Threat context of one quiet move from its two squares (hash move before the maps exist, evasions).
-static inline int quiet_ctx_slow(const ThreadData &td, int m) {
-  if (!ThreatHist || get_move_promoted(m))
-    return 0;
-  const int pt = kPieceKind[move_piece(m)];
-  if (pt == K)
-    return 0;
-  return (int)square_menaced(td, move_from(m), pt) | (int)square_menaced(td, move_to(m), pt) << 1;
 }
 
 // ============================================================================
@@ -641,35 +593,14 @@ static inline U64 corr_phase_key(const ThreadData &td) {
   static constexpr int slot_count[4] = {2, 12, 20, 30};
   const U64 k = C2Cells >= 2 ? (U64)(c2_cell(td) + 1) * 0x9E3779B97F4A7C15ULL
               : corr_phase_keys_by_count[C2Cells ? slot_count[search_band(td)] : count_bits(td.occupancies[both])];
-  return (CorrPhaseQueen && (td.bitboards[Q] | td.bitboards[q])) ? k ^ 0x6A09E667F3BCC909ULL : k;
-}
-
-// CorrFifty (ours, 05/10/2026): the systematic error on one structure changes with the
-// distance from the fifty-move rule (the evaluation is damped by the counter, and in long endgames the position is
-// worth something else). A constant per band of CorrFiftyStep plies (at most 16 bands), mixed into the pawn and
-// non-pawn keys, separates the corrections. At 0 the key is the usual one.
-static inline U64 corr_fifty_key(const ThreadData &td) {
-  static constexpr U64 keys[16] = {0, 0x78FAC4B00841A538ULL, 0x5EB2C61E9C3747D9ULL, 0x59701BD515B6EE59ULL,
-                                   0x2FEFFD3F283182A5ULL, 0x2DBE4F221F31A14FULL, 0xE19215DA308D5DA7ULL,
-                                   0x4AA99EFB91350BC7ULL, 0xC9C3DD626F1AE010ULL, 0x642CD00D7AA43578ULL,
-                                   0x4E3591F9E5FC0494ULL, 0x3FBCACD31257FB99ULL, 0x0C995B8887B93F26ULL,
-                                   0x8408B9E4AF9644A9ULL, 0x10A6D573C576C901ULL, 0x5DDBAD22D85BAB7BULL};
-  return CorrFiftyStep ? keys[std::min(td.fifty / CorrFiftyStep, 15)] : 0;
-}
-// CorrPawnQueen (30/11/2026, OFF at 0; checklist "prima di tutto" G3): the pawn correction only, split by "a queen is
-// on the board" (either colour). The same pawn structure is misjudged differently with and without queens (king
-// shelter, passed pawns); the minor and non-pawn tables keep one key. CorrPhaseQueen (17/10) splits the pawn and
-// minor tables together inside the piece bands; this one is independent of CorrPhase. Same table, another key.
-static inline U64 corr_queen_salt(const ThreadData &td) {
-  return CorrPawnQueen && (td.bitboards[Q] | td.bitboards[q]) ? 0x6A09E667F3BCC909ULL : 0;
+  return k;
 }
 
 static int corr_signal(const ThreadData &td, const NodeFrame *f) {
   PROF_GUARD(prof_corr);
   const int us = td.side;
   const U64 phk = corr_phase_key(td);
-  const U64 fk = corr_fifty_key(td);
-  const U64 kp = td.pawn_key ^ phk ^ fk ^ corr_queen_salt(td), km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
+  const U64 kp = td.pawn_key ^ phk, km = td.mm_key[0] ^ phk, kw = td.np_key[white], kb = td.np_key[black];
   const int pawn = corr_slot(td, kp, us).pawn;
   const int minor = corr_slot(td, km, us).minor;
   const int npw = corr_slot(td, kw, us).np_white;
@@ -686,18 +617,6 @@ static int corr_signal(const ThreadData &td, const NodeFrame *f) {
     // context, was closed (-7.6 +- 7.8 at 20+0.2).
     if (CorrContOppW)
       cont += CorrContOppW * (*f[-3].cont_corr)[pc][to];
-    // The plan as a memory of the corrections (24/11/2026, OFF at 0; docs/PIANO_9.0_RETE_FISSATA s.14). After
-    // CorrContOppW held on Lex, the same idea over a longer and a symmetric span. CorrContOpp5W: the opponent's plan
-    // over three moves, their move at -5 with the one at -1, in the same cells as CorrContOppW (as -2, -4 and -6 share
-    // CorrContW's). CorrContOwnW: our own plan, our move at -4 with our move at -2. Its table is separate
-    // (td.cont_corr_own, per thread): in the shared one the cell of a same-colour pair is CorrContOppW's, which holds
-    // the error seen by the other side to move. Pieces and squares come from the moves, as the rows of step_in.
-    if (CorrContOpp5W)
-      cont += CorrContOpp5W * (*f[-5].cont_corr)[pc][to];
-    if (CorrContOwnW && move_ok(f[-2].move) && move_ok(f[-4].move)) {
-      const int a = f[-4].move, b = f[-2].move;
-      cont += CorrContOwnW * td.cont_corr_own[move_piece(a)][move_to(a)][move_piece(b)][move_to(b)];
-    }
   }
   // (CorrPairCont, two entries keyed by the position paired with the ones 1 and 2 plies back, closed negative,
   // removed 04/11/2026.)
@@ -711,59 +630,11 @@ static int corr_signal(const ThreadData &td, const NodeFrame *f) {
   return (int)((long long)s * by_exp4(ex, CorrGain0, CorrGain1, CorrGain2, CorrGain3) / 1024);
 }
 
-// CorrExpertW (06/10/2026): a pawn table per expert of the network, added to the shared corrections instead of
-// replacing their key (as CorrPhase does). The shared table stays as the base; the per-expert one learns only the
-// expert's own difference. The term enters the evaluation but NOT n.signal, which steers RFP, LMR and the singular
-// extension, so that only accuracy is measured. At 0 the term is 0.
-static inline U64 corr_expert_key(const ThreadData &td) {
-  static constexpr U64 keys[4] = {0x3C6EF372FE94F82BULL, 0xA54FF53A5F1D36F1ULL, 0x510E527FADE682D1ULL,
-                                  0x9B05688C2B3E6C1FULL};
-  const int pcs = count_bits(td.occupancies[both]);
-  const int band = CorrExpertBands == 2 ? (pcs <= 15 ? 0 : 3) : search_band(td);
-  return td.pawn_key ^ keys[band];
-}
-
 // (CorrPkW, a correction keyed by the signs of the pawn-king subnetwork outputs, closed negative at 12 and 16 bits and
 // removed 04/11/2026; nn_pk_signature stays for the structure history above.)
-static inline int corr_signal_extra(const ThreadData &td) {
-  if (CorrExpertW)
-    return CorrExpertW * static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][td.side];
-  return 0;
-}
-
-// CorrNetW (09/11/2026, ours, OFF; 01_params.inc): a correction keyed by the network's own view of the position. The
-// 30 hidden neurons of the layer stack that evaluated the node are read as on/off (nn_x1_signs) and cut in three
-// groups of ten; each group, with the stack, names one cell, and the three cells are summed: three coarse classes that
-// overlap, instead of one exact pattern of 30 bits that would almost never come back. Positions the network sees alike
-// share the error the search found on them, whatever their pawns and pieces. The cells live in the table of
-// CorrExpertW (hashed keys). Read and learned only at nodes the network has just evaluated: an evaluation taken from
-// the hash has no hidden state. Like CorrExpertW the term enters the evaluation and not n.signal. The closest closed
-// idea is CorrPkW (above): its key read the pawn-king subnetwork alone, so it named the pawn structure a second time.
-static inline int net_stack(const ThreadData &td) {   // the layer stack of the position (consilium/cn.cpp, bucket_of)
-  const bool wtm = td.side == white;
-  const int qs = td.bitboards[wtm ? Q : q] != 0, qo = td.bitboards[wtm ? q : Q] != 0;
-  return (count_bits(td.occupancies[both]) - 1) / 4 + 8 * (2 * qs + qo);
-}
-static inline int16_t &corr_net_cell(const ThreadData &td, unsigned signs, int stack, int group) {
-  const U64 k = (U64)(((stack * 3 + group) << 10) | ((signs >> (10 * group)) & 1023)) * 0x9E3779B97F4A7C15ULL;
-  return static_cast<int16_t (*)[2]>(td.st_corr_x)[(k >> 32) & td.st_corr_mask][td.side];
-}
-static inline int corr_net_sum(const ThreadData &td, unsigned signs) {
-  const int st = net_stack(td);
-  return corr_net_cell(td, signs, st, 0) + corr_net_cell(td, signs, st, 1) + corr_net_cell(td, signs, st, 2);
-}
 
 static inline int corrected_eval(int v, int signal) {
   return std::clamp(v + signal / CorrEvalDiv, -TB_WIN_FLOOR + 1, TB_WIN_FLOOR - 1);   // CorrEvalDiv: was 131072
-}
-// CorrFade (06/10, removed 08/10, back OFF for the retry of 26/11/2026; ours): the network damps the evaluation with
-// the fifty-move counter, the correction is added afterwards at full size. Bit 1: the correction is damped the same
-// way when it is read (in the evaluation only; the selectivity reads the whole |signal|). Bit 2 (on_eval_error): the
-// lesson is brought back to undamped units.
-static inline int corr_fade(const ThreadData &td, int signal) {
-  if (!(CorrFade & 1))
-    return signal;
-  return (int)((long long)signal * (199 - std::min(td.fifty, 100)) / 199);
 }
 
 // The update of the correction tables (Learner::corrections) is in 13_learn.inc, with the events that teach them.

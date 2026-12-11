@@ -162,14 +162,10 @@ void reset_board()
     memset(repetition_table, 0ULL, sizeof(repetition_table));
 }
 
-// Game ply of the given position (from the FEN move number), for the time management (TmFenPly).
-int g_fen_ply = 0;
-
 // parse FEN string - IMPROVED to parse halfmove clock
 void parse_fen(const char* fen)
 {
     reset_board();
-    g_fen_ply = 0;
 
     for (int rank = 0; rank < 8; rank++)
     {
@@ -277,18 +273,6 @@ void parse_fen(const char* fen)
             while (*fen >= '0' && *fen <= '9') fen++;
         }
     }
-
-    // Move number: the time management uses it as game ply (TmFenPly, 05/10/2026, core audit):
-    // from .epd books (UHO "... 0 9") the game does not start at ply 0. Same rule as SF: 2*(fullmove-1) + black.
-    if (*fen == ' ')
-    {
-        fen++;
-        int fullmove = 0;
-        while (*fen >= '0' && *fen <= '9') fullmove = fullmove * 10 + (*fen++ - '0');
-        if (fullmove > 1)
-            g_fen_ply = 2 * (fullmove - 1);
-    }
-    g_fen_ply += side == black;
 
     // Build occupancy bitboards
     for (int piece = P; piece <= K; piece++)

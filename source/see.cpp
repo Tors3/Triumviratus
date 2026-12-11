@@ -226,7 +226,7 @@ int td_see(ThreadData& td, int move) {
     int current_side = td.side;
 
     // Initial gain (0 for quiet moves: no piece collected by the move itself)
-    gain[0] = (captured != -1) ? val[captured] + pawn_struct_adj(td, captured_sq, captured) : 0;
+    gain[0] = (captured != -1) ? val[captured] : 0;
 
     // Remove attacker from source
     pop_bit(bb[piece], from);
@@ -337,8 +337,7 @@ static int see_ge_impl(ThreadData& td, int move, int threshold) {
 
     int gain[40];
     int d = 0;
-    // The first victim with its pawn-structure correction (see.h; 0 unless a PawnAdj lever is set).
-    gain[0] = ((captured != -1) ? val[captured] + pawn_struct_adj(td, get_move_enpassant(move) ? (td.side == white ? to + 8 : to - 8) : to, captured) : 0) + promo_gain;
+    gain[0] = ((captured != -1) ? val[captured] : 0) + promo_gain;
     int standing = val[piece];   // value of the piece now on `to`, the next victim
 
     // Bounds of the resolved list, known before any attacker is looked up (20/10/2026, speed, same answers): the

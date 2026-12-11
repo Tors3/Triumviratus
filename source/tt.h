@@ -143,9 +143,6 @@ extern bool g_tt_twolevel;
 // TTMove24 (UCI "TTMove24", default ON) - ablation of FIX P0.1: when OFF the
 // store truncates the move to 21 bits as in 3.7 (the double/ep/castling flags are lost
 // again). Defined in threads.cpp.
-// TtAgeRefresh (parameter of 01_params.inc, default OFF since 8.0) - a probe hit refreshes
-// the age of the entry: positions written in old searches and still read are no longer
-// evicted for age. Defined in search/01_params.inc.
 #ifdef TRIUMV_RELEASE
 // Release (06/10/2026): no option changes them, so constants the compiler folds into store_tt/probe.
 // The values are the defaults of threads.cpp (01_params.inc).
@@ -154,14 +151,12 @@ constexpr int  g_tt_keep_margin = 3;
 constexpr int  g_tt_keep_pv = 2;       // TtKeepPv (CENSUS 21/10/2026)
 constexpr int  g_tt_age_weight = 8;    // TtAgeWeight (CENSUS 21/10/2026)
 constexpr bool g_tt_move_keep = true;
-constexpr bool g_tt_age_refresh = false;
 #else
 extern bool g_ttmove24;
 extern int g_tt_keep_margin;   // TTKeepMargin (endgame study 26/09): see store_tt
 extern int g_tt_keep_pv;       // TtKeepPv: extra margin of PV entries (CENSUS 21/10/2026)
 extern int g_tt_age_weight;    // TtAgeWeight: plies per search of age in the victim value (CENSUS 21/10/2026)
 extern bool g_tt_move_keep;   // TTMoveKeep: keeps the TT move on fail lows without a move (SF)
-extern bool g_tt_age_refresh;
 #endif
 
 // LargePages (UCI, default ON) - allocates the TT on 2MB large pages (VirtualAlloc
@@ -417,11 +412,6 @@ inline bool probe_tt(U64 hash_key, int& tt_move, int& tt_score, int& tt_depth, i
             tt_flag  = unpack_flag(data);
             tt_eval  = tt_unpack_eval16(wi);
             is_pv    = (unpack_pv(data) != 0);
-            if (g_tt_age_refresh && unpack_age(data) != current_age) {
-                U64 new_data = (data & ~(0x1FULL << 58)) | ((U64)(current_age & 0x1F) << 58);
-                entry->data = new_data;
-                entry->kw   = wi ^ tt_bind(new_data);
-            }
             if (tt_flag == hash_flag_none) return false;   // entry eval-only (EvalTTWrite)
             return true;
         }
@@ -449,11 +439,6 @@ inline bool probe_tt(U64 hash_key, int& tt_move, int& tt_score, int& tt_depth, i
             tt_flag  = unpack_flag(data);
             tt_eval  = tt_unpack_eval16(wi);
             is_pv    = (unpack_pv(data) != 0);
-            if (g_tt_age_refresh && unpack_age(data) != current_age) {
-                U64 new_data = (data & ~(0x1FULL << 58)) | ((U64)(current_age & 0x1F) << 58);
-                entry->data = new_data;
-                entry->kw   = wi ^ tt_bind(new_data);
-            }
             if (tt_flag == hash_flag_none) return false;   // entry eval-only (EvalTTWrite)
             return true;
         }
@@ -482,11 +467,6 @@ inline bool probe_tt(U64 hash_key, int& tt_move, int& tt_score, int& tt_depth, i
         tt_flag  = unpack_flag(data);
         tt_eval  = tt_unpack_eval16(w[i]);
         is_pv    = (unpack_pv(data) != 0);
-        if (g_tt_age_refresh && unpack_age(data) != current_age) {
-            U64 new_data = (data & ~(0x1FULL << 58)) | ((U64)(current_age & 0x1F) << 58);
-            entry->data = new_data;
-            entry->kw   = w[i] ^ tt_bind(new_data);
-        }
         if (tt_flag == hash_flag_none) return false;   // entry eval-only (EvalTTWrite)
         return true;
     }

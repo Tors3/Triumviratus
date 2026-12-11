@@ -4,9 +4,6 @@
 
 // Additional keys of the corrections (09_history.inc): they serve the prefetch in td_make_move.
 static inline U64 corr_phase_key(const ThreadData &td);
-static inline U64 corr_fifty_key(const ThreadData &td);
-static inline U64 corr_expert_key(const ThreadData &td);
-static inline U64 corr_queen_salt(const ThreadData &td);
 
 // ============================================================================
 // ATTACK DETECTION
@@ -403,8 +400,7 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
   const int fifty_runs = int(piece != P) & int(piece != p) & int(capture == 0);
   td.fifty = (td.fifty + 1) & -fifty_runs;
   // Reversible window (threads.h): one more ply, back to zero with the fifty-move counter. An illegal move gets it
-  // back from the AA3 copy with the counter. The plan probes (10_plan.inc) make without pushing a position, so the
-  // window can pass repetition_index there for a ply or two; they test no repetition.
+  // back from the AA3 copy with the counter.
   td.rev_window = (td.rev_window + 1) & -fifty_runs;
   {
     const int cp = undo.captured_piece;
@@ -503,24 +499,18 @@ static inline int td_make_move(ThreadData &td, int move, UndoInfo &undo, bool kn
   // updated above). td.side is already the child's. Since 04/10/2026 the tables are shared between the
   // threads and big (1 MB per thread), no longer 64 KB in L2: the prefetch here has misses to hide again.
   // 06/10/2026 (report docs/audit_8.0/N_CORREZIONI.md): the rows are fetched ahead with the SAME keys that
-  // corr_signal reads, phase salt (CorrPhase) and fifty-move band salt (CorrFiftyStep) included. Before, the keys
-  // without salt were used: identical with the options off, with the options on two wasted prefetches and no row fetched ahead,
-  // i.e. CorrPhase and CorrFifty paid speed in the SPRTs. With the options off the salts are 0: equivalent code.
-  const U64 pf_phk = corr_phase_key(td), pf_fk = corr_fifty_key(td);
-  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[(td.pawn_key ^ pf_phk ^ pf_fk ^ corr_queen_salt(td)) &
-                                                        td.st_corr_mask][td.side]);
+  // corr_signal reads, phase salt (CorrPhase) included.
+  const U64 pf_phk = corr_phase_key(td);
+  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[(td.pawn_key ^ pf_phk) & td.st_corr_mask][td.side]);
   TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[(td.mm_key[0] ^ pf_phk) & td.st_corr_mask][td.side]);
   // Evening of 04/10/2026: also the two non-pawn slots, which corr_signal reads right after (1.3 MB table per
   // thread: outside L2, every slot not fetched ahead is an L3 wait in the child).
-  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[(td.np_key[white] ^ pf_fk) & td.st_corr_mask][td.side]);
-  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[(td.np_key[black] ^ pf_fk) & td.st_corr_mask][td.side]);
-  if (CorrExpertW)
-    TT_PREFETCH(&static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][td.side]);
+  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[td.np_key[white] & td.st_corr_mask][td.side]);
+  TT_PREFETCH(&static_cast<CorrSlot (*)[2]>(td.st_corr)[td.np_key[black] & td.st_corr_mask][td.side]);
 
-  // The hash key can carry the fifty-move band (tt_key, HashFiftyStep): if it differs from the estimate the
-  // right row is fetched. With the option off tt_key is td.hash_key and the test is the old one.
+  // If the hash key differs from the estimate the right row is fetched.
   const U64 tk = tt_key(td);
-  if (tk != pf_key)   // wrong estimate (castling, promotion, e.p., fifty-move band)
+  if (tk != pf_key)   // wrong estimate (castling, promotion, e.p.)
     TT_PREFETCH(&hash_table[tt_base_index(tk)]);
 
   // ⛔ 04/10/2026 - TRIED AND REMOVED: prefetch here, at the move, of the HalfKA rows the child's update

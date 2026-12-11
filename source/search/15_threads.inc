@@ -156,25 +156,13 @@ void launch_search(int depth) {
   g_limits.depth = depth;
 
   // Root position covered by the tablebases (DTZ): the perfect move is played at once.
-  // TbDrawSearch (28/10/2026, ours, OFF; evaluation-ideas agent, STATO §0.2 T8): when the root is a tablebase draw and
-  // more than one move keeps it, the normal search runs among those moves only (as "go searchmoves") with the in-search
-  // tablebase probe off for that search, so the network can choose the draw that leaves the opponent most chances to
-  // go wrong, instead of the DTZ move (every draw has DTZ 0). 0: the DTZ move at once, as before.
   // (audit 26/11/2026) No instant move when the GUI restricts or widens the root (searchmoves, MultiPV > 1: the DTZ
   // move ignored the list and printed one line) or when SyzygyProbeLimit is below the root piece count (the limit
   // held only inside the search). Games with the default options take the same path as before.
-  g_tb_root_draw_search = false;
   if (!g_limits.infinite && !g_limits.ponder && !g_searchmoves_count && g_multipv == 1
       && count_bits(occupancies[both]) <= g_syzygy_probe_limit) {
-    int tb_move = 0, tb_score = 0, keep[256], n_keep = 0;
-    const bool want_keep = TbDrawSearch && !g_searchmoves_count;
-    const bool probed = syzygy_probe_root(tb_move, tb_score, want_keep ? keep : nullptr, want_keep ? &n_keep : nullptr);
-    if (probed && want_keep && tb_score == 0 && n_keep > 1) {
-      for (int i = 0; i < n_keep; i++)
-        g_searchmoves[i] = keep[i];
-      g_searchmoves_count = n_keep;
-      g_tb_root_draw_search = true;
-    } else if (probed) {
+    int tb_move = 0, tb_score = 0;
+    if (syzygy_probe_root(tb_move, tb_score)) {
       new_search();
       std::lock_guard<std::mutex> lock(output_mutex);
       char sc[32];   // the internal tablebase value through print_score (it was printed raw: cp 29872)
@@ -282,11 +270,11 @@ static void thread_main(int id) {
 }
 
 // Choice of the thread that gives the bestmove (block 5 of 8.1). Each thread gives its own move a share:
-//   (score - lowest score among the threads + SmpVoteBase) x SmpVoteScore / 1024 + SmpVoteDepth x completed depth.
+//   (score - lowest score among the threads + SmpVoteBase) x SmpVoteScore / 1024.
 // The support of a move is the sum of the shares of the threads that chose it, computed once per move. A decided and
 // complete result (mate or tablebase score, without a bound) wins; equal support goes to the longer line.
-// Origin: a weighted vote among threads is a common lazy-SMP idea. Ours: the additive depth term and the parameters.
-// Defaults (14, 1024, 0) give the old choice. Code map: docs/conceptual_maps/BLOCK_5_CODE_MAP.md.
+// Origin: a weighted vote among threads is a common lazy-SMP idea. Ours: the parameters.
+// Defaults (14, 1024) give the old choice. Code map: docs/conceptual_maps/BLOCK_5_CODE_MAP.md.
 static ThreadData *pick_thread() {
   ThreadData *best = &thread_data[0];
   if (num_threads == 1)
@@ -302,9 +290,7 @@ static ThreadData *pick_thread() {
   std::vector<long long> share(nt), support(nt, 0);
   for (int i = 0; i < nt; i++) {
     const ThreadData &t = thread_data[i];
-    share[i] = voter(i) ? (long long)(t.root[0].score - floor_score + SmpVoteBase) * SmpVoteScore / 1024 +
-                              (long long)SmpVoteDepth * t.completed_depth
-                        : 0;
+    share[i] = voter(i) ? (long long)(t.root[0].score - floor_score + SmpVoteBase) * SmpVoteScore / 1024 : 0;
   }
   for (int i = 0; i < nt; i++)
     for (int j = 0; j < nt; j++)
@@ -413,9 +399,8 @@ void search_position_mt(int depth) {
   const int n = collect_root_moves(thread_data[0], list);
   {
     extern int g_move_overhead_ms;
-    // TmFenPly (05/10/2026): game ply = move number of the FEN + moves played. At 0 only the moves played after the
-    // given position count: from an .epd book the game "started" at ply 0.
-    clock_plan(side, repetition_index + (TmFenPly ? g_fen_ply : 0), g_move_overhead_ms);
+    // Game ply = the moves played after the given position: from an .epd book the game "started" at ply 0.
+    clock_plan(side, repetition_index, g_move_overhead_ms);
   }
 
   if (n == 0) {
@@ -440,15 +425,6 @@ void search_position_mt(int depth) {
     td.sel_depth = 0;
     reset_root_lines(td, list, n);
   }
-  // Long-term plan (10_plan.inc; OFF at Plan 0): the plan of the game takes this root's targets and gives the map every
-  // thread reads, before the helpers start.
-  if (Plan)
-    plan_begin(thread_data[0],
-               td_is_square_attacked(thread_data[0], get_ls1b_index(thread_data[0].bitboards[side == white ? K : k]),
-                                     side ^ 1));
-  else
-    g_plan.skip = true, g_plan_map.on = false;
-
   while ((int)g_helper_workers.size() < num_threads - 1)
     g_helper_workers.push_back(new SearchWorker());
   for (int i = 1; i < num_threads; i++)
@@ -469,9 +445,6 @@ void search_position_mt(int depth) {
 
   ThreadData *bt = g_limits.depth ? &thread_data[0] : pick_thread();
   RootLine &line = bt->root[0];
-  if (!g_plan.skip)   // the plan after the search (10_plan.inc): the evaluation's verdict, the line's last squares
-    plan_end(thread_data[0], line);
-  opp_judge(line.score);   // ContemptOpp: before the new score replaces the previous one
   // Audit 25/11/2026: a search stopped before its first iteration (a ponder search stopped at once) leaves the
   // -infinity sentinel as the root score; kept as the previous score it clamped the next move's trend factor to its
   // floor (about a third less time). The previous move's values then stay as they were.
@@ -491,7 +464,7 @@ void search_position_mt(int depth) {
   // Expected reply (TmExpect*): it needs a line of at least three moves (ours, the reply, our next). Computed only with
   // the option on, so nothing changes with it off.
   g_clock.expect_key = 0;
-  if ((TmExpectScale < 1000 || TmExpectFloor || TmSurpriseScale > 1000) && line.pv_len >= 3) {
+  if ((TmExpectScale < 1000 || TmSurpriseScale > 1000) && line.pv_len >= 3) {
     g_clock.expect_key = expected_key(thread_data[0], best_move, line.pv[1]);
     g_clock.expect_move = line.pv[2];
     g_clock.expect_score = line.score;

@@ -77,10 +77,10 @@ struct Learner {
   // The quiet set of move m of the side to move. The main statistic takes the amount itself; the other four take it
   // through their scale and the expert's auxiliary weight (HlAux); the pawn table has one scale for rewards and one for
   // penalties (split at PawnHistSplit).
-  void quiet(int m, int amount, int ctx) const {
+  void quiet(int m, int amount) const {
     const int key = quiet_key(m), pc = move_piece(m), to = move_to(m);
     const int aux = by_exp4(ex, HlAux0, HlAux1, HlAux2, HlAux3);
-    qh_push(td, td.side, key, ctx, amount, grav);
+    qh_push(td, td.side, key, amount, grav);
     if (f->ply < LOW_PLY_SIZE)
       hist_learn(td.low_ply_hist[f->ply][key], amount * LowPlyScale / 1024 * aux / 1024, LIM_QUIET, grav);
     // (25/11/2026, speed, same updates) Inline here, the update of every quiet move: out of line it was a second call
@@ -99,7 +99,7 @@ struct Learner {
 
   // Capture statistic of move m (piece, target square, victim), with the capture gravity of the expert.
   void capture(int m, int amount) const {
-    hist_learn(td.capt_hist[capt_att(td, m)][move_piece(m)][move_to(m)][victim_kind(td, m)], amount, LIM_CAPT,
+    hist_learn(td.capt_hist[move_piece(m)][move_to(m)][victim_kind(td, m)], amount, LIM_CAPT,
                hist_cgrav(ex));
   }
 
@@ -109,9 +109,8 @@ struct Learner {
   void corrections(int amount) const {
     PROF_GUARD(prof_corr);
     const int us = td.side, g = corr_grav(ex);
-    const U64 phk = corr_phase_key(td), fk = corr_fifty_key(td);
-    const U64 kp = td.pawn_key ^ phk ^ fk ^ corr_queen_salt(td), km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk,
-              kb = td.np_key[black] ^ fk;
+    const U64 phk = corr_phase_key(td);
+    const U64 kp = td.pawn_key ^ phk, km = td.mm_key[0] ^ phk, kw = td.np_key[white], kb = td.np_key[black];
     hist_learn<false>(corr_slot(td, kp, us).pawn, amount * CorrPawnUpd / 128, LIM_CORR, g);
     hist_learn<false>(corr_slot(td, km, us).minor, amount * CorrMinorUpd / 128, LIM_CORR, g);
     hist_learn<false>(corr_slot(td, kw, us).np_white, amount * CorrNonPawnUpd / 128, LIM_CORR, g);
@@ -124,17 +123,7 @@ struct Learner {
         hist_learn<false>((*f[-6].cont_corr)[pc][to], amount * CorrCont6Upd / 128, LIM_CORR, g);
       if (CorrContOppW)
         hist_learn<false>((*f[-3].cont_corr)[pc][to], amount * CorrContOppUpd / 128, LIM_CORR, g);
-      if (CorrContOpp5W)   // the opponent's plan over three moves (24/11/2026, corr_signal in 09_history.inc)
-        hist_learn<false>((*f[-5].cont_corr)[pc][to], amount * CorrContOpp5Upd / 128, LIM_CORR, g);
-      if (CorrContOwnW && move_ok(f[-2].move) && move_ok(f[-4].move)) {   // our own plan (24/11/2026)
-        const int a = f[-4].move, b = f[-2].move;
-        hist_learn<false>(td.cont_corr_own[move_piece(a)][move_to(a)][move_piece(b)][move_to(b)],
-                          amount * CorrContOwnUpd / 128, LIM_CORR, g);
-      }
     }
-    if (CorrExpertW)
-      hist_learn<false>(static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][us],
-                        amount * CorrExpertUpd / 128, LIM_CORR, g);
   }
 
   // Hash-move statistic: how far the hash move can be trusted outside the PV.
@@ -178,7 +167,7 @@ static void on_best_move(const Learner &L, const NodeState &n) {
   PROF_GUARD(prof_hist);
   const int bm = n.best_move, reward = best_reward(L.f, n), penalty = fail_penalty(L.f, n);
   if (!is_tactical(bm)) {
-    L.quiet(bm, reward * by_exp4(n.expert, HlQBonus0, HlQBonus1, HlQBonus2, HlQBonus3) / 1024, n.best_ctx);
+    L.quiet(bm, reward * by_exp4(n.expert, HlQBonus0, HlQBonus1, HlQBonus2, HlQBonus3) / 1024);
     const int decay = by_exp4(n.expert, HlQDecay0, HlQDecay1, HlQDecay2, HlQDecay3);
     int p = penalty * by_exp4(n.expert, HlQMalus0, HlQMalus1, HlQMalus2, HlQMalus3) / 1024;
     for (int i = 0; i < n.n_quiets; i++) {
@@ -186,9 +175,9 @@ static void on_best_move(const Learner &L, const NodeState &n) {
       // (25/11/2026, speed, same updates) Inline in this loop: one call with seven saved registers per quiet move tried
       // before the best one.
 #if defined(__clang__)
-      [[clang::always_inline]] L.quiet(n.quiets[i], -p, n.quiet_ctx[i]);
+      [[clang::always_inline]] L.quiet(n.quiets[i], -p);
 #else
-      L.quiet(n.quiets[i], -p, n.quiet_ctx[i]);
+      L.quiet(n.quiets[i], -p);
 #endif
     }
   } else
@@ -219,7 +208,7 @@ static void on_prior_refuted(const Learner &L, const NodeState &n) {
   const int prev = f[-1].move, pc = prev_piece_idx(L.td, f, n.prev_to);
   // 64-bit products (audit 25/11/2026): amount reaches ~2e6, so PriorQuietW near the top of its range overflowed.
   L.followups(L.f - 1, pc, n.prev_to, (int)((long long)amount * PriorContW / 16384));
-  qh_push(L.td, L.td.side ^ 1, quiet_key(prev), f[-1].hctx, (int)((long long)amount * PriorQuietW / 32768), L.grav);
+  qh_push(L.td, L.td.side ^ 1, quiet_key(prev), (int)((long long)amount * PriorQuietW / 32768), L.grav);
   if (pc % 6 != P && !get_move_promoted(prev))
     hist_learn(pawn_row(L.td)[pc][n.prev_to], amount * PriorPawnW / 8192, LIM_PAWN, L.grav);
 }
@@ -228,8 +217,6 @@ static void on_prior_refuted(const Learner &L, const NodeState &n) {
 // outside the PV; with no best move, the opponent's previous move, quiet (on_prior_refuted) or a capture (its capture
 // statistic, PrCapt per expert).
 static void on_node_outcome(ThreadData &td, NodeFrame *f, const NodeState &n) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
   const Learner L(td, f, n.expert);
   if (n.best_move) {
     on_best_move(L, n);
@@ -242,21 +229,17 @@ static void on_node_outcome(ThreadData &td, NodeFrame *f, const NodeState &n) {
   if (!n.prior_capture)
     on_prior_refuted(L, n);
   else
-    hist_learn(td.capt_hist[f[-1].hctx & 1][prev_piece_idx(td, f, n.prev_to)][n.prev_to][f[-1].captured % 6],
+    hist_learn(td.capt_hist[prev_piece_idx(td, f, n.prev_to)][n.prev_to][f[-1].captured % 6],
                by_exp4(n.expert, PrCapt0, PrCapt1, PrCapt2, PrCapt3), LIM_CAPT, hist_cgrav(n.expert));
 }
 
 // A hash cutoff above beta with a hash move: a quiet hash move is rewarded in its quiet set, and the parent's quiet
 // move, if it came early (before HashPrevLate), takes a fixed penalty in its followups.
 static void on_hash_cut(ThreadData &td, NodeFrame *f, const NodeState &n) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
   const Learner L(td, f, n.expert);
   const int hm = n.h.move;
-  // HashCutEarlyParent (R19 B2.c; 0 = always): the quiet hash move is rewarded only when the parent's move
-  // came early in its list, where a cutoff below it was expected and the reward is not a fluke of a late move.
-  if (!n.tact_hash && (!HashCutEarlyParent || f[-1].move_count < HashCutEarlyParent))
-    L.quiet(hm, hist_amount(n.expert, n.depth, HashCutQuietMul, 0, HashCutQuietMax), quiet_ctx_slow(td, hm));
+  if (!n.tact_hash)
+    L.quiet(hm, hist_amount(n.expert, n.depth, HashCutQuietMul, 0, HashCutQuietMax));
   if (n.prev_to >= 0 && f[-1].move_count < HashPrevLate && !n.prior_capture)
     L.followups(f - 1, td.piece_on[n.prev_to], n.prev_to, -HashCutPrevMalus);
 }
@@ -273,38 +256,28 @@ __attribute__((noinline)) static void on_eval_change_learn(ThreadData &td, NodeF
   int w = by_exp4(n.expert, HlEval0, HlEval1, HlEval2, HlEval3);
   if (change < 0)
     w = w * by_exp4(n.expert, EvPen0, EvPen1, EvPen2, EvPen3) / 1024;
-  qh_push(td, td.side ^ 1, quiet_key(pm), f[-1].hctx, change * EvalDiffMul * w / 1024, L.grav);
+  qh_push(td, td.side ^ 1, quiet_key(pm), change * EvalDiffMul * w / 1024, L.grav);
   const int pc = td.piece_on[n.prev_to];
   if (!n.h.hit && pc % 6 != P && !get_move_promoted(pm))
     hist_learn(pawn_row(td)[pc][n.prev_to], change * EvalDiffPawnMul * w / 1024, LIM_PAWN, L.grav);
 }
 static inline void on_eval_change(ThreadData &td, NodeFrame *f, const NodeState &n) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
   if (!move_ok(f[-1].move) || f[-1].in_check || n.prior_capture)
-    return;
-  // EvalDiffShallow (R19 B2.b; 0 = always): deep nodes with a hash entry learn it only below that depth.
-  if (EvalDiffShallow && n.depth >= EvalDiffShallow && n.h.hit)
     return;
   on_eval_change_learn(td, f, n);
 }
 
-// A reduced move cleared alpha and was searched again (ours, 19/10/2026): confirmed, it earns FollowFhBonus plus
-// FollowFhRed per ply of reduction it overcame (up to 8), since a move that beat a deep reduction was badly placed in
-// the ordering; refuted by the re-search, it earns FollowFhMiss. Followups only.
-static void on_research(ThreadData &td, NodeFrame *f, const NodeState &n, int pc, int to, bool confirmed,
-                        int overcome) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
+// A reduced move cleared alpha and was searched again (ours, 19/10/2026): confirmed, it earns FollowFhBonus, since a
+// move that beat a reduction was badly placed in the ordering; refuted by the re-search, it earns FollowFhMiss.
+// Followups only.
+static void on_research(ThreadData &td, NodeFrame *f, const NodeState &n, int pc, int to, bool confirmed) {
   const Learner L(td, f, n.expert);
-  L.followups(f, pc, to, confirmed ? FollowFhBonus + FollowFhRed * std::min(overcome, 8) : FollowFhMiss);
+  L.followups(f, pc, to, confirmed ? FollowFhBonus : FollowFhMiss);
 }
 
 // The singular test found several moves above beta at reduced depth (value v at depth s_depth): the node returns,
 // the hash move loses trust, and if the value is above the static evaluation the correction tables learn the gap.
 static void on_multi_cut(ThreadData &td, NodeFrame *f, const NodeState &n, int v, int s_depth) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
   const Learner L(td, f, n.expert);
   L.hash_move_trust(-SingFhTtBase - SingFhTtDepth * n.depth);
   if (!n.in_check && v > f->static_eval)
@@ -312,42 +285,12 @@ static void on_multi_cut(ThreadData &td, NodeFrame *f, const NodeState &n, int v
 }
 
 // End of the node: the error of the static evaluation against the searched value teaches the correction tables.
-// Depth enters as d + q*d*d/64 with q per expert (CorrDepthQ; 0 = linear: x * 64d * k / (128 * 64) truncates like
-// x * d * k / 128); the scale differs with and without a best move (CorrBonusHi/Lo) and the amount is clamped.
+// Depth enters linearly (x * 64d * k / (128 * 64) truncates like x * d * k / 128); the scale differs with and without a
+// best move (CorrBonusHi/Lo) and the amount is clamped.
 static void on_eval_error(ThreadData &td, NodeFrame *f, const NodeState &n) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
-  const long long dq =
-      64LL * n.depth + (long long)by_exp4(n.expert, CorrDepthQ0, CorrDepthQ1, CorrDepthQ2, CorrDepthQ3) * n.depth * n.depth;
+  const long long dq = 64LL * n.depth;
   const int amount =
-      (int)std::clamp((long long)(n.best - f->static_eval) * dq * (n.best_move ? CorrBonusHi : CorrBonusLo) / 8192 *
-                          (CorrFade & 2 ? 199 : 1) / (CorrFade & 2 ? 199 - std::min(td.fifty, 100) : 1),   // CorrFade bit 2
+      (int)std::clamp((long long)(n.best - f->static_eval) * dq * (n.best_move ? CorrBonusHi : CorrBonusLo) / 8192,
                       (long long)-CorrBonusMaxLo, (long long)CorrBonusMaxHi);
   Learner(td, f, n.expert).corrections(CorrLearnW * amount / 1024);
-  if (n.net_ok) {   // CorrNetW (09_history.inc): the three cells of the hidden state this node was evaluated with
-    const int part = CorrLearnW * amount / 1024 * CorrNetUpd / 128, st = net_stack(td), g = corr_grav(n.expert);
-    for (int k = 0; k < 3; k++)
-      hist_learn<false>(corr_net_cell(td, n.net_signs, st, k), part, LIM_CORR, g);
-  }
-}
-
-// The correction tables learn the gap to a value the node did not search but knows (R19, CorrRepLearn: the draw of a
-// reachable repetition), with the same depth term and the fail-low scale of on_eval_error, weighted by w / 1024.
-static void on_eval_toward(ThreadData &td, NodeFrame *f, const NodeState &n, int target, int w) {
-  if (RbFrozen && td.rb_frozen)   // RootBudget scan (14_deepen.inc): no learning (release: removed with RbFrozen 0)
-    return;
-  const long long dq =
-      64LL * n.depth + (long long)by_exp4(n.expert, CorrDepthQ0, CorrDepthQ1, CorrDepthQ2, CorrDepthQ3) * n.depth * n.depth;
-  const int amount = (int)std::clamp((long long)(target - f->static_eval) * dq * CorrBonusLo / 8192,
-                                     (long long)-CorrBonusMaxLo, (long long)CorrBonusMaxHi);
-  Learner(td, f, n.expert).corrections((int)((long long)CorrLearnW * amount / 1024 * w / 1024));
-}
-
-// CorrRepLearnQs (R1, 23/11/2026, OFF; 12_quiesce.inc): the same lesson for a quiescence node, as a node of one ply
-// (the depth term of a quiescence node would be 0) with the expert of its material.
-static void qs_learn_toward(ThreadData &td, NodeFrame *f, int target, int w) {
-  NodeState n{};
-  n.depth = 1;
-  n.expert = search_band(td);
-  on_eval_toward(td, f, n, target, w);
 }

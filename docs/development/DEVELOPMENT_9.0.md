@@ -249,6 +249,19 @@ at 8 threads (UHO, 2+0.02, [−1, 2]) it gained +3.29 ± 2.72 Elo over 15,002 ga
 test was stopped at that count and the change adopted. The option of the test (`SmpContCorr`) is retired. Bench
 unchanged (269934).
 
+### 2.10 Inactive levers removed, 11 December 2026
+
+The development builds carried every lever ever written, most of them off: options at 0 whose code no game reached.
+The release compiled them away, but they made up a large part of the source and of the option list. About three
+hundred search parameters that were off by default were removed with their code and the state they kept (tables,
+fields of the node and of the frame, helper functions, measurement builds): ordering terms, pruning and reduction
+terms per node type or per expert, the long time-control offsets, the contempt family, the long-term plan, the
+threat-context history, several correction tables and the multithread variants that were tested and not adopted.
+The levers waiting for a tuning run (the futility by move class, the S4 and S5 terms, the R13 reduction table,
+`CorrRefresh`, `AuditTtNone`, `TmCplxScale`), the analysis and Pos Solver features and the levers of Consilium Plebis
+stay. The search is unchanged: the bench is the same in play (269934), in analysis mode and with the Pos Solver
+components on, and the option list of a development build goes from 1,418 to about 1,110 entries.
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,

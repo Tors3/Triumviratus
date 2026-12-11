@@ -42,9 +42,7 @@ struct ClockState {
   int    expect_move = 0, expect_score = 0, expect_depth = 0;
   bool   expected = false;          // this search starts from the expected position
   bool   surprise = false;          // there was an expected reply and the opponent played another one
-  double start_clock = 0;           // clock at the first move of the game (TmSurpriseClock)
-  // ContemptOpp (01_params.inc): the opponent's errors and blows in this game, read from our own scores.
-  int    opp_err = 0, opp_blow = 0;
+  double start_clock = 0;           // clock at the first move of the game
 };
 static ClockState g_clock;
 
@@ -84,22 +82,6 @@ static void clock_memory_reset() {
   g_clock.expected = false;
   g_clock.surprise = false;
   g_clock.start_clock = 0;
-  g_clock.opp_err = g_clock.opp_blow = 0;
-}
-
-// ContemptOpp (09/11/2026, ours, OFF; 01_params.inc): the opponent is judged from our own scores. A search has just
-// closed with `score`; the previous move closed with g_clock.prev_best. The difference, in printed centipawns, is what
-// the opponent's reply (and one more search of ours) did to the game: +ContemptOppStep or more counts as an error of
-// the opponent, -ContemptOppStep or less as a blow. Only while the previous score was within +-150 centipawns, so a
-// game already decided adds nothing. Called before the new score replaces the previous one.
-static void opp_judge(int score) {
-  if (!g_clock.have_prev || g_clock.prev_best == -infinity || val_decided(score) || val_decided(g_clock.prev_best))
-    return;
-  if (std::abs(units_to_print_cp(g_clock.prev_best)) > 150)
-    return;
-  const int d = units_to_print_cp(score) - units_to_print_cp(g_clock.prev_best);
-  g_clock.opp_err += d >= ContemptOppStep;
-  g_clock.opp_blow += d <= -ContemptOppStep;
 }
 
 int clock_hard_limit() { return g_clock.maximum; }
@@ -119,20 +101,6 @@ struct ClockBudget {
 // the same spending profile as the inherited formula from 5 s to 3 minutes (studio_esperti/tm_own_sim.py).
 static void budget_own(ClockBudget &b, double clock, double inc, int overhead, int game_ply) {
   double ml = TL(TmMlBase) / 100.0 + TL(TmMlPiece) / 100.0 * count_bits(occupancies[both]) - TL(TmMlPly) / 1000.0 * game_ply;
-  // TmMlScore (09/11/2026, ours, OFF; 01_params.inc): the estimate also reads the score the previous move closed
-  // with. At equal material and ply a level game ends soon (a draw is near), a game one side is pressing lasts the
-  // longest, and a decided one ends soon again: three straight pieces on |score| in printed centipawns (0-100,
-  // 100-300, 300-700), added to the estimate above. Nothing on the first move of a game or with a decided score.
-  if (TmMlScore && g_clock.have_prev && g_clock.prev_best != -infinity && !val_decided(g_clock.prev_best)) {
-    const double s = std::abs(units_to_print_cp(g_clock.prev_best));
-    const double add = TmMsBase + TmMsRise * std::min(s, 100.0) / 100.0 - TmMsFall * std::clamp(s - 100.0, 0.0, 200.0) / 100.0 -
-                       TmMsTail * std::clamp(s - 300.0, 0.0, 400.0) / 100.0;
-#ifdef TRIUMV_TMML_STATS
-    printf("info string tmml score %.0f moves-left %.1f -> %.1f\n", s, std::max(ml, (double)TmMlMin),
-           std::max(ml + TmMlScore / 1000.0 * add / 100.0, (double)TmMlMin));
-#endif
-    ml += TmMlScore / 1000.0 * add / 100.0;
-  }
   ml = std::max(ml, (double)TmMlMin);
   if (g_limits.movestogo)
     ml = std::min(ml, (double)g_limits.movestogo);
@@ -202,7 +170,7 @@ static void clock_plan(int us, int game_ply, int overhead) {
   }
   const double clock = g_limits.time[us], inc = g_limits.inc[us];
   if (g_clock.start_clock <= 0) {
-    g_clock.start_clock = clock;   // first move of the game (TmSurpriseClock)
+    g_clock.start_clock = clock;   // first move of the game
     tm_long_blend(clock + TmLongIncMoves * inc);
   }
 #ifdef TRIUMV_TMLOG
@@ -223,16 +191,8 @@ static void clock_plan(int us, int game_ply, int overhead) {
   // copies it into the thread before calling clock_plan).
   if (TmEarlySave && count_bits(occupancies[both]) >= 24)
     opt_share *= 1 - TmEarlySave / 1000.0;
-  // Time per expert of the network (13/10/2026, the user's idea): the share is multiplied by (1 + TmExpK / 1000)
-  // according to the expert of the root; the ceiling follows. All 0: identical times.
-  if (TmExp0 | TmExp1 | TmExp2 | TmExp3) {
-    const int e = net_phase(count_bits(occupancies[both]));
-    const int k = e == 0 ? TmExp0 : e == 1 ? TmExp1 : e == 2 ? TmExp2 : TmExp3;
-    opt_share *= 1 + k / 1000.0;
-  }
   // C2 time levers (agent B, 21/10/2026; OFF by default, SPRT pending). TmC2Exp0..7: the share by the Consilium Plebis
-  // expert of the side to move at the root, the routing region the network itself chose (TmExp0..3 above follow the
-  // piece bands of the old network). TmC2Edge: more time the closer the root is to a routing edge (c2_edge_share).
+  // expert of the side to move at the root, the routing region the network itself chose. TmC2Edge: more time the closer the root is to a routing edge (c2_edge_share).
   // The global board is the root board here. All 0: identical times.
   if (TmC2Exp0 | TmC2Exp1 | TmC2Exp2 | TmC2Exp3 | TmC2Exp4 | TmC2Exp5 | TmC2Exp6 | TmC2Exp7 | TmC2Edge) {
     const C2Count k = c2_count(bitboards);
@@ -484,8 +444,9 @@ static void gd_iteration(ThreadData &td, const GdRoot &g, int score) {
   td.gd_razor = (aggressive || g.sacrificial) ? 150 : strategical ? 50 : 0;
 }
 
-// Effective values of the analysis mode for the current iteration (after lt_update). In games (an_bits = 0)
-// they reproduce exactly the old computation: deep_w from the parameters DeepKnee/DeepSpan, levers = Deep* x deep_w / 1024.
+// Effective values of the analysis mode for the current iteration (after lt_update): the "deep" offsets of the
+// preset, weighted by the root depth (0..1024 from kAnDeepKnee over kAnDeepSpan). In games (an_bits = 0) they are 0.
+// (The Deep* parameters that gave them a value in games were retired on 11/12/2026.)
 static void an_iteration(ThreadData &td, bool plain = false) {   // plain: AnQDeep, preset AnDeep 0 for the iteration
   const bool on = td.an_bits != 0;
   int deep = on && !plain ? g_an_deep : 0;
@@ -494,25 +455,15 @@ static void an_iteration(ThreadData &td, bool plain = false) {   // plain: AnQDe
   const bool ext = on && (td.an_bits & AN_EXT);
   if (deep || ext) {
     const DeepPreset &p = kAnDeep[deep];
-    td.deep_w = std::clamp((td.root_depth - kAnDeepKnee) * 1024 / kAnDeepSpan, 0, 1024);
-    const int w = td.deep_w;
+    const int w = std::clamp((td.root_depth - kAnDeepKnee) * 1024 / kAnDeepSpan, 0, 1024);
     td.dz_rfp = p.rfp * w / 1024;
     td.dz_fut = p.fut * w / 1024;
     td.dz_lmr = p.lmr * w / 1024;
     td.dz_nmp = p.nmp * w / 1024;
     td.dz_sing = (ext ? kAnSing : 0) * w / 1024;
     td.dz_ext = (ext ? kAnExt : 0) * w / 1024;
-  } else {
-    // Idea 2 (Deep*): weight 0..1024 of the "deep" terms, from DeepKnee to DeepKnee + DeepSpan.
-    td.deep_w = std::clamp((td.root_depth - DeepKnee) * 1024 / DeepSpan, 0, 1024);
-    const int w = td.deep_w;
-    td.dz_rfp = DeepRfp * w / 1024;
-    td.dz_fut = DeepFut * w / 1024;
-    td.dz_lmr = DeepLmr * w / 1024;
-    td.dz_nmp = DeepNmp * w / 1024;
-    td.dz_sing = DeepSing * w / 1024;
-    td.dz_ext = DeepExt * w / 1024;
-  }
+  } else
+    td.dz_rfp = td.dz_fut = td.dz_lmr = td.dz_nmp = td.dz_sing = td.dz_ext = 0;
   if (on && (td.an_bits & AN_NMPV))
     td.lt_nmp_verify_depth = kAnNmpVerify;
   td.hunt_from = (on && (td.an_bits & AN_HUNT)) ? kAnHuntFrom : HuntDepth;
@@ -650,12 +601,6 @@ static bool sac_scan(ThreadData &td, NodeFrame *root, int from, int &spent_ms, i
 template <bool AN>
 static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, int &visits, U64 &last_cost) {
   const int best = td.root[0].score;
-  if (RbDebug) {
-    printf("info string rbenter iter %d best %d upper %d lower %d from %d count %d spent %llu nodes %llu last %llu\n",
-           td.root_depth, best, (int)td.root[0].upper, (int)td.root[0].lower, from, td.root_count,
-           (unsigned long long)spent, (unsigned long long)td.nodes, (unsigned long long)last_cost);
-    fflush(stdout);
-  }
   if (best == -infinity || td.root[0].upper || td.root[0].lower || best >= MATE_FLOOR || from >= td.root_count)
     return false;
   // RbFlights (24/11/2026, the gate of SacScanFlights): only against a king with at most RbFlights safe squares (empty
@@ -695,9 +640,9 @@ static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, i
       long long u = -(long long)RbRank * (i - from);
       const bool check = checks_before(td, s, m), sac = !see_holds(td, m, 0),
                  capt = get_move_capture(m) || get_move_promoted(m);
-      // Only the forcing moves, unless RbQuiet: in the first form the quiet moves brought most of the promotions that
-      // were noise (24/11/2026: 15 promotions in 60 searches, the move changed in 22% of the positions, SPRT -23.5).
-      if (!RbQuiet && !check && !sac && !capt)
+      // Only the forcing moves: in the first form the quiet moves brought most of the promotions that were noise
+      // (24/11/2026: 15 promotions in 60 searches, the move changed in 22% of the positions, SPRT -23.5).
+      if (!check && !sac && !capt)
         continue;
       // RbOnlyChkSac (24/11/2026): only the checking sacrifices, the moves of the mate in 10. The third form (every
       // forcing move, budget only in level positions) stopped at -4.9 +- 5.7 / 1,336: in a level position there are
@@ -735,10 +680,6 @@ static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, i
     set_thread_optimism(td, saved.avg_score == -infinity ? 0 : saved.avg_score);
     nn_root_sync(td);
     const U64 before = td.nodes;
-    // RbFrozen (24/11/2026): the scans do not teach the histories and the corrections. With them learning, 16 of the
-    // 17 moves that changed on 60 positions of our games changed without any promotion: the scans of forcing moves
-    // that lose, learned by the tables, changed the ordering and the evaluation of the normal search.
-    td.rb_frozen = RbFrozen;
     // RbScanCap: the node count at which this scan (and its second search below) stops, at most the budget left
     if (RbScanCap) {
       const U64 budget = (U64)pct * td.nodes / 100, left = budget > spent ? budget - spent : 0;
@@ -757,19 +698,11 @@ static bool root_budget(ThreadData &td, NodeFrame *root, int from, U64 &spent, i
       v = explore<AN>(td, root, -infinity, infinity, td.root_depth, false, true);
       exact = !td.root[from].upper && !td.root[from].lower && td.root[from].score == v && !search_stopped(td);
     }
-    td.rb_frozen = false;
     td.rb_scan = false;
     td.rb_cap = 0;
     spent += td.nodes - before;
     last_cost = td.nodes - before;
     visits++;
-    if (RbDebug) {
-      printf("info string rb iter %d scan %d move %d place %d nodes %llu spent %llu of %llu v %d best %d exact %d ms %d\n",
-             td.root_depth, depth, saved.pv[0], pick - from, (unsigned long long)(td.nodes - before),
-             (unsigned long long)spent, (unsigned long long)td.nodes, v, td.root[0].score, (int)exact,
-             get_time_ms() - g_limits.start_ms);
-      fflush(stdout);
-    }
     if (!stop_threads.load(std::memory_order_relaxed) && exact && beats(v)) {
       RootLine &got = td.root[from];
       got.rb_depth = depth;
@@ -806,49 +739,12 @@ static void deepen(ThreadData &td) {
   // here, in the thread itself, before its first evaluation; every other thread with the network's table.
   nn_thread_router(SmpRouteShift && (td.thread_id & 1));
   root->in_check = td_is_square_attacked(td, get_ls1b_index(td.bitboards[td.side == white ? K : k]), td.side ^ 1);
-  td.root_side = td.side;   // Contempt: the draw is worth less for the side to move at the root
-  // SmpAff (01_params.inc): the helpers take turns in a cycle of three roles (06/12/2026, author): a helper with no
-  // experts, which differs from the main thread only as every helper does, then one for each group of expert pairs of
-  // the network where the games are decided: role 1 both sides in the queen middlegame expert, role 2 a side in the
-  // queenless two-rook expert (13_search.inc). Helpers 1, 4, 7, ... have no role, 2, 5, 8, ... role 1, 3, 6, 9, ...
-  // role 2. The main thread has none and searches as before. Earlier forms split the material regimes of the network
-  // (the 8 of Consilium Plebis, the mean of the 6 experts of Lex Hortensia) and bands of material phase.
-  td.smp_aff_on = SmpAff && td.thread_id > 0 && (td.thread_id - 1) % 3 != 0;
-  td.smp_aff_role = td.smp_aff_on ? (td.thread_id - 1) % 3 : 0;
-  // SmpSac (01_params.inc, 06/12/2026, author): from 5 threads helper 4, which in the cycle above has no role, becomes
-  // the one helper that neither prunes nor reduces the sacrifices. Only one, never repeated with more threads.
-  td.smp_sac = SmpSac && num_threads >= 5 && td.thread_id == 4;
-  // DrawDefend: from the score with which the previous move closed (fixed for the whole search and the same for all the
-  // threads; recomputing it at every iteration would turn it off as soon as the search finds the draw it was looking for).
-  td.draw_defend = 0;
-  if (DrawDefend && g_clock.have_prev && g_clock.prev_best != -infinity && g_clock.prev_best <= -DrawDefendFrom)
-    td.draw_defend = (int)((long long)DrawDefend *
-                           std::min<long long>(1024, (long long)(-g_clock.prev_best - DrawDefendFrom) * 1024 / DrawDefendSpan) /
-                           1024);
-  // ContemptAhead (R19 §5): the same rule on the other side, from the same score, with the full value past the threshold.
-  td.contempt_ahead = 0;
-  if (ContemptAhead && g_clock.have_prev && g_clock.prev_best != -infinity && g_clock.prev_best >= ContemptAheadFrom &&
-      !val_decided(g_clock.prev_best))
-    td.contempt_ahead = ContemptAhead;
-  // ContemptOpp (09/11/2026, ours, OFF): in a game where the opponent has erred ContemptOppFrom times, a draw is worth
-  // -ContemptOpp for the root side while the previous move closed at ContemptOppMin centipawns or more (below it a
-  // draw is welcome: in our games the same count went with more losses there). Fixed for the whole search, like the
-  // two values above.
-  td.contempt_opp = 0;
-  if (ContemptOpp && g_clock.have_prev && g_clock.prev_best != -infinity && !val_decided(g_clock.prev_best) &&
-      g_clock.opp_err >= ContemptOppFrom && units_to_print_cp(g_clock.prev_best) >= ContemptOppMin)
-    td.contempt_opp = ContemptOpp;
-#ifdef TRIUMV_OPPERR_STATS
-  if (td.thread_id == 0)
-    printf("info string opperr errors %d blows %d contempt %d\n", g_clock.opp_err, g_clock.opp_blow, td.contempt_opp);
-#endif
+  td.root_side = td.side;   // colour to move at the root
   // C2ConvRoot (the author's idea, 21/10/2026 evening): the conversion push decided once here, from the root's static
   // evaluation and exact pawn-king effect (mode 2 decides again at every iteration, below).
   td.c2_conv_root = 0;
   if (C2ConvRoot && (C2ConvOrder | C2ConvRed) && !root->in_check)
     td.c2_conv_root = c2_conv_root_decide(td, static_evaluate(td));
-  td.deep_w = 0;
-  td.lt_lmr_log_mul = -1;   // forces the construction of the thread's table at the first iteration (root_depth is 0)
   lt_update(td);
   // Analysis mode: decided once per search (a setoption during the search applies from the next one).
   // Pos Solver (TRIUMV_POS_SOLVER): always on, whatever the GUI sends (user 14/10/2026).
@@ -897,22 +793,14 @@ static void deepen(ThreadData &td) {
   int last_best_pv[max_ply + 4], last_best_len = 0;
   int sac_ms = 0, sac_turn = 0;   // SacScan: time of the scans in this search, turn of the non-check sacrifices
   U64 rb_spent = 0, rb_last = 0;  // RootBudget: nodes of the scans in this search, of the last scan
-  td.rb_frozen = false;
   td.rb_scan = false;
   td.rb_cap = 0;
   int rb_visits = 0;              // RootBudget: scans in this search
 
   fill_with(&td.low_ply_hist[0][0], (size_t)LOW_PLY_SIZE * QH_SIZE, LowPlyFill);
   for (int c = 0; c < 2; c++)
-    for (int i = 0; i < QH_CTX_SIZE; i++)
+    for (int i = 0; i < QH_SIZE; i++)
       td.quiet_hist[c][i] = (int16_t)(td.quiet_hist[c][i] * QuietHistDecay / 1024);
-
-  // SmpSkew (block 5; off at 0): the odd helper threads start SmpSkew plies ahead, so the threads finish their
-  // iterations at different times and the shared table receives a wider mix of depths (a known lazy-SMP variant).
-  // Thread 0 never changes. Test 17/10/2026, with SmpVoteDepth, 4 threads 2+0.05: +1.72 +- 4.61 over 5,648 games; off,
-  // queued for the end of 8.1.
-  if (SmpSkew && (td.thread_id & 1))
-    td.root_depth = SmpSkew;
 
   int best = -infinity;
   bool direct_swapped = false;
@@ -929,7 +817,7 @@ static void deepen(ThreadData &td) {
       std::swap(td.root[0], td.root[1]);
       direct_swapped = false;
     }
-    lt_update(td);   // "long time" ramp: effective values of the Lt* levers for this root depth
+    lt_update(td);   // the null-move verification depth of the iteration (an_iteration may change it)
     // Quiet and stable position as seen by the search (AnShQuiet, AnQDeep): from QuietFrom, score within QuietCp for
     // three iterations, first two moves not direct.
     bool quiet_now = false;
@@ -941,7 +829,7 @@ static void deepen(ThreadData &td) {
       s.ready = false;
       quiet_now = !root_direct(td, s, td.root[0].pv[0]) && !root_direct(td, s, td.root[1].pv[0]);
     }
-    an_iteration(td, quiet_now && (td.an_bits & AN_QDEEP));   // leve Deep* pesate (deep_w) e i componenti accesi
+    an_iteration(td, quiet_now && (td.an_bits & AN_QDEEP));   // analysis presets weighted by depth, components on
     if (gold && td.root_depth > 1 && td.root[0].score > -infinity)
       gd_iteration(td, gd_facts, td.root[0].score);
     if (main)   // TmChangesKeep / 1000.0 = 0.5 at the default: the same double as the former halving
@@ -956,12 +844,9 @@ static void deepen(ThreadData &td) {
     if (!g_clock.increase_depth)
       again++;
 
-    // Variants of AnShadow (ShadowFrom/ShadowMargin): in this iteration only the lines shown are searched.
+    // Variant of AnShadow (ShadowFrom): below that depth only the lines shown are searched.
     int iter_lines = lines;
-    if (lines > shown &&
-        (td.root_depth < ShadowFrom ||
-         (ShadowMargin && td.root[shown].score != -infinity && td.root[0].score != -infinity &&
-          td.root[0].score - td.root[shown].score > ShadowMargin)))
+    if (lines > shown && td.root_depth < ShadowFrom)
       iter_lines = shown;
     // AnShQuiet: quiet and stable position -> a single line in this iteration.
     if ((td.an_bits & AN_SHQUIET) && quiet_now && iter_lines > shown)
@@ -988,13 +873,6 @@ static void deepen(ThreadData &td) {
       // Aspiration window (block 5): AspBase + an offset per thread, (id % SmpAspCycle) x SmpAspStep (default id % 8),
       // + the spread of the root scores. The offset makes the threads fail high and low at different moments.
       int delta = AspBase + td.thread_id % SmpAspCycle * SmpAspStep + (int)(std::llabs(cur.mean_sq) / AspMeanSqDiv);
-      // AspStable (R19 B12; off at 0): iterations in a row that kept the same best move narrow the window,
-      // AspStable per iteration up to 7, never below 6.
-      if (AspStable && td.pv_idx == 0) {
-        td.asp_stable = cur.pv[0] == td.asp_prev_best ? td.asp_stable + 1 : 0;
-        td.asp_prev_best = cur.pv[0];
-        delta = std::max(6, delta - AspStable * std::min(td.asp_stable, 7));
-      }
       if (td.gd_style == 2)   // AnGold: a narrower window in balanced positions, a wider one in attack
         delta = std::max(6, delta * 9 / 10);
       else if (td.gd_style == 1 || td.gd_style == 4)
@@ -1010,8 +888,7 @@ static void deepen(ThreadData &td) {
       for (;;) {
         // AspFhRed plies off for each fail high in a row (was 1); AspAgainMul quarters per search repeated at the same
         // depth (was 3).
-        const int depth = std::max(1, td.root_depth - failed_high * AspFhRed - AspAgainMul * (again + 1) / 4 -
-                                      (td.pv_idx >= shown ? ShadowRed : 0));   // ShadowRed: a shorter second line
+        const int depth = std::max(1, td.root_depth - failed_high * AspFhRed - AspAgainMul * (again + 1) / 4);
         td.root_delta = beta - alpha;
         best = td.an_bits ? explore<true>(td, root, alpha, beta, depth, false, true)    // analysis mode
                           : explore<false>(td, root, alpha, beta, depth, false, true);  // games: constant terms
@@ -1025,14 +902,12 @@ static void deepen(ThreadData &td) {
             report_lines(td, td.root_depth);
         }
         // Outside the window: separate growth after a fail low and a fail high (AspGrowLo, AspGrowHi; one AspGrow served
-        // both), and after a fail low beta keeps AspLoKeep/1024 of the window (ours, off; 0 = beta falls to alpha).
+        // both); after a fail low beta falls to alpha and the plies taken off by the fail highs come back.
         int grow;
         if (best <= alpha) {
-          beta = alpha + (int)((long long)(beta - alpha) * AspLoKeep / 1024);
+          beta = alpha;
           alpha = std::max(best - delta, -infinity);
-          // AspFhStep (02/11/2026, ours, OFF; idea retried from the C20 list): after a fail low the plies taken off by
-          // the fail highs come back AspFhStep at a time instead of all at once (0 = all at once, the old rule).
-          failed_high = AspFhStep ? std::max(failed_high - AspFhStep, 0) : 0;
+          failed_high = 0;
           grow = AspGrowLo;
           if (main)
             g_stop_at_ponderhit.store(false, std::memory_order_relaxed);
@@ -1168,39 +1043,18 @@ static void deepen(ThreadData &td) {
       if (g_clock.expected && TmExpectScale < 1000 && td.root_depth >= g_clock.expect_depth - TmExpectDepth &&
           td.root[0].pv[0] == g_clock.expect_move && td.root[0].score >= g_clock.expect_score - TmExpectMargin)
         total_time *= TmExpectScale / 1000.0;
-      // Surprise (TmSurpriseScale): the opponent did not play the expected reply, more time for this move, but
-      // only with the clock still above TmSurpriseClock % of the one at the start of the game.
-      // TmSurpriseBehind (30/10/2026, OFF): silent too while our clock is behind the opponent's by more than
+      // Surprise (TmSurpriseScale): the opponent did not play the expected reply, more time for this move.
+      // TmSurpriseBehind (30/10/2026, OFF): silent while our clock is behind the opponent's by more than
       // TmSurpriseBehind/1000 of theirs.
       const double sur_mine = g_limits.time[td.root_side], sur_theirs = g_limits.time[td.root_side ^ 1];
       const bool sur_behind = TmSurpriseBehind && sur_theirs > sur_mine &&
                               (sur_theirs - sur_mine) > TmSurpriseBehind / 1000.0 * sur_theirs;
-      if (g_clock.surprise && TmSurpriseScale > 1000 && !sur_behind &&
-          100.0 * g_limits.time[td.root_side] >= TmSurpriseClock * g_clock.start_clock) {
-        // TmSurpriseGrade (0 = off, identical timing): weight of the extra time according to how much the reply changed
-        // the score.
-        if (TmSurpriseGrade) {
-          const double w = std::clamp(1.0 + (double)(g_clock.expect_score - best) / TmSurpriseGrade, 0.0, 2.0);
-          total_time *= 1.0 + (TmSurpriseScale / 1000.0 - 1.0) * w;
-        } else
-          total_time *= TmSurpriseScale / 1000.0;
-      }
+      if (g_clock.surprise && TmSurpriseScale > 1000 && !sur_behind)
+        total_time *= TmSurpriseScale / 1000.0;
       // TmDefendMul (08/10/2026, audit X3; BAKED at 500 on 11/10/2026): in defence (root between -TmDefendTo and -TmDefendFrom) more time; the
       // cap stays the move's maximum.
-      // TmDefendClock / TmDefendFade (30/10/2026, OFF): the extra time of defence shrinks with the clock, so that a
-      // long defence does not leave the engine short of time later. TmDefendClock: with less clock than the opponent
-      // the extra is scaled by
-      // 1 - TmDefendClock/1000 x relative deficit. TmDefendFade: below TmDefendFade/1000 of the starting clock the
-      // extra fades linearly to 0. Both 0: identical timing.
-      if (TmDefendMul && best <= -TmDefendFrom && best > -TmDefendTo) {
-        double extra = TmDefendMul / 1000.0;
-        const double mine = g_limits.time[td.root_side], theirs = g_limits.time[td.root_side ^ 1];
-        if (TmDefendClock && mine < theirs)
-          extra *= std::max(0.0, 1.0 - TmDefendClock / 1000.0 * (theirs - mine) / theirs);
-        if (TmDefendFade && g_clock.start_clock > 0)
-          extra *= std::min(1.0, mine / (TmDefendFade / 1000.0 * g_clock.start_clock));
-        total_time *= 1 + extra;
-      }
+      if (TmDefendMul && best <= -TmDefendFrom && best > -TmDefendTo)
+        total_time *= 1 + TmDefendMul / 1000.0;
       // TmCplx (09/11/2026, OFF at TmCplxScale 0; 01_params.inc): more time while the score of the search and the
       // root's static evaluation disagree, less while they agree. No factor in check (no static evaluation) or with a
       // decided score. -DTRIUMV_TMCPLX_STATS prints the mean factor at exit, to set TmCplxBase for a mean of 1.
@@ -1223,8 +1077,7 @@ static void deepen(ThreadData &td) {
       }
       // TmTrans (20/10/2026, ours, 0 = off): the captures in the first TmTransPlies moves of the principal variation
       // take the game into another expert of the network (another material band). Such trades are hard to undo, so
-      // the move gets TmTransMul more time; the other moves give back TmTransRest, so that the average time per move
-      // can be kept level in self-play.
+      // the move gets TmTransMul more time.
       if (TmTransMul) {
         const RootLine &top = td.root[0];
         int caps = 0;
@@ -1243,7 +1096,8 @@ static void deepen(ThreadData &td) {
                  (int)(net_phase(pieces - caps) != net_phase(pieces)), (int)c2);
 #endif
         }
-        total_time *= trans ? 1 + TmTransMul / 1000.0 : 1 - TmTransRest / 1000.0;
+        if (trans)
+          total_time *= 1 + TmTransMul / 1000.0;
       }
       const int elapsed = get_time_ms() - g_limits.start_ms;
 #ifdef TRIUMV_TMDEBUG   // time-management diagnostics (08/10/2026): the factors at every completed iteration
@@ -1267,13 +1121,7 @@ static void deepen(ThreadData &td) {
       if (elapsed > std::min(total_time * (TRIUMV_TMLOG_EXT / 100.0), (double)g_clock.maximum) ||
           td.root[lines - 1].score >= mating_in(3) || td.root[0].score == mated_at(2)) {
 #else
-      // TmExpectFloor (05/10, removed 08/10, back OFF for the retry of 26/11/2026): after the expected reply the
-      // stability rule stops the search very early, even below the depth of the previous move; with k > 0 the search
-      // does not stop below that depth - k, but only within the OPTIMAL time of the move (with the maximum, the side
-      // with the floor reached the later moves with less clock). 0 = off.
-      const bool below_floor = TmExpectFloor && g_clock.expected &&
-                               td.root_depth < g_clock.expect_depth - TmExpectFloor && elapsed < g_clock.optimum;
-      if ((elapsed > std::min(total_time, (double)g_clock.maximum) && !below_floor) ||
+      if (elapsed > std::min(total_time, (double)g_clock.maximum) ||
           td.root[lines - 1].score >= mating_in(3) || td.root[0].score == mated_at(2)) {
 #endif
         if (g_pondering.load(std::memory_order_relaxed))
