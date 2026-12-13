@@ -58,7 +58,7 @@ struct SharedStats {
   int slots = 0;                        // power of two >= number of threads
   int pawn_log = 0;                     // log2 of the pawn rows per slot the table was allocated with (PawnHistLog)
   int node_bits = 0;                    // NumaSpread: the tables are split in 1 << node_bits copies, one per node
-  // --- C2 ordering (agent ORDER) --- C2StructHistW: [pawn-king signature][piece][to], 4096 rows whatever the number
+  // --- C2 ordering (agent ORDER) --- PkHistW: [pawn-king signature][piece][to], 4096 rows whatever the number
   // of threads (the key takes ~230 values over the bench), shared like the pawn rows (09_history.inc).
   PieceToRow* struct_rows = nullptr;
 };
@@ -172,7 +172,7 @@ static void numa_bind_cpu(int node) {
 // rows of before, 12.6 MB with one thread: its row is one of the history reads of the quiet score that wait on memory).
 constexpr int CORR_ROWS_PER_SLOT = 65536;
 static inline U64 corr_rows_node() { return (g_stats.corr_mask + 1) >> g_stats.node_bits; }
-constexpr int C2_STRUCT_ROWS = 1 << 12;   // the maximum of C2StructHistBits
+constexpr int C2_STRUCT_ROWS = 1 << 12;   // the maximum of PkHistBits
 
 // V1 (08/10/2026, speed, identical tree): the shared tables on large pages, like TT and network. With one thread they are
 // ~21 MB (follow 5.5 MB, pawn_rows 13.6 MB, corr 1 MB) read at random at every node (5 continuation
@@ -269,7 +269,7 @@ void search_clear() {
   for (auto &td : thread_data) {
     thread_stats_reset(td);
     // 21/10/2026: the pawn-king cache restarts with each game too. It holds exact outputs, so no evaluation changes,
-    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0, C2StructHistW) depended on what the
+    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0, PkHistW) depended on what the
     // previous searches had left in it: a second bench in the same process gave another count.
     nn_pk_cache_clear(td.nnpos);
   }

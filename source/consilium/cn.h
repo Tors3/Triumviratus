@@ -178,7 +178,7 @@ struct alignas(64) Handle {
     PawnCacheEntry pawnc[PAWN_CACHE];
     std::uint64_t pkNet;              // contentHash of the network the pawn-king cache was built from
     PkEntry       pkc[PK_CACHE];
-    // C2PkStale (27/10/2026): the cache entry of the last pawn-king lookup of this thread, and the flag the search
+    // PkStale (27/10/2026): the cache entry of the last pawn-king lookup of this thread, and the flag the search
     // sets at shallow nodes: on a cache miss reuse that entry's outputs instead of computing (zeroed with the handle).
     const std::int32_t* pkLast;
     int           pkStale;

@@ -484,8 +484,7 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
 // /1024; the defaults 1024 and 7168 give the old sum history + 7 x value). The score also sets the exchange threshold
 // of a good capture in queue_next (-score x StGood / 19456).
 // PromoOrder and BishopPairCapt (08/10/2026, off = tree unchanged): queen promotions and captures of a bishop of the
-// enemy pair move up in the order. promo and bpair are PromoOrder and BishopPairCapt as the node uses them (scaled per
-// C2 expert with C2OrdReg, fill_tactics).
+// enemy pair move up in the order. promo and bpair are PromoOrder and BishopPairCapt (fill_tactics).
 static inline int score_tactic(const ThreadData &td, int m, int ex, int promo, int bpair) {
   const int vk = victim_kind(td, m);
   const int vto = move_to(m);   // per-expert value of the victim (see.cpp)
@@ -745,13 +744,13 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
 #endif
   const unsigned long long lp_recip = ply < LOW_PLY_SIZE ? lp_recip_tbl[tb_e][ply] : 0;
   // C2 idea 5 (21/10/2026, agent A; OFF by default, SPRT pending): a quiet pawn or king move is scored by the change it
-  // makes to the pawn-king skip of Consilium Plebis (mover's view, clamped to +-C2PkScale), C2PkOrder at the clamp. One
+  // makes to the pawn-king skip of Consilium Plebis (mover's view, clamped to +-PkScale), PkOrder at the clamp. One
   // subnetwork probe per such move (the thread's pawn-king cache; the child's evaluation hits the entry if it is played).
-  const int c2_pk_order = C2PkOrder, c2_pk_scale = C2PkScale;   // read once: the stores into sc[] could alias them
+  const int c2_pk_order = PkOrder, c2_pk_scale = PkScale;   // read once: the stores into sc[] could alias them
   const int c2_pk_node = c2_pk_order ? c2_pk_skip(td) : 0;
   // C2 idea 6 (21/10/2026, agent ORDER; OFF by default, SPRT pending): the structure history of the node's pawn-king
   // signature (09_history.inc), null at 0 or on a pawn-king cache miss.
-  const int c2_sw = C2StructHistW;
+  const int c2_sw = PkHistW;
   const int *mval = piece_values_mat(td);   // per-expert piece values of the node (see.cpp)
   const PieceToRow *srow = c2_sw ? c2_struct_row(td) : nullptr;
 
@@ -864,12 +863,7 @@ __attribute__((noinline)) static void fill_tactics(MoveQueue &q) {
   }
   q.ex = search_band(td);   // expert of the node: capture weights and group thresholds
   q.good_capt = by_exp4(q.ex, StGood0, StGood1, StGood2, StGood3);
-  int promo = PromoOrder, bpair = BishopPairCapt;
-  if (C2OrdReg) {   // --- C2 ordering (agent ORDER) --- idea 5: the two chess-knowledge terms of the captures by regime
-    const C2RegScales rs = c2_reg_scales(td, td.side);
-    promo = c2_reg_apply(promo, rs.pass);
-    bpair = c2_reg_apply(bpair, rs.minor);
-  }
+  const int promo = PromoOrder, bpair = BishopPairCapt;
   for (int i = 0; i < n; i++)
     sc[i] = score_tactic(td, ml->moves[i], q.ex, promo, bpair);
   // C2 ideas 2 and 3 (21/10/2026, agent A; OFF by default, SPRT pending), main search only. C2SwitchOrder: a capture

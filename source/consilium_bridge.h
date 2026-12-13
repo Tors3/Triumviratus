@@ -37,7 +37,7 @@ int nn_reload_big(const char* net_path);
 // a change reloads the current network. Call with no search running. Returns 1 if the network was reloaded.
 int nn_set_passed_scale(int pct);
 
-// C2PkStale (27/10/2026): 1 = on a pawn-king cache miss the handle reuses the outputs of its last lookup (set by the
+// PkStale (27/10/2026): 1 = on a pawn-king cache miss the handle reuses the outputs of its last lookup (set by the
 // search for shallow nodes before evaluating), 0 = compute as usual.
 void nn_set_pk_stale(void* handle, int on);
 // NumaSpread (03/11/2026, 15_threads.inc): the calling thread reads the network copy of its NUMA node; a thread's

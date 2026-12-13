@@ -2174,7 +2174,7 @@ const std::int32_t* pawn_king(const Net& net, Handle& h, const Board& b) {
         h.pkLast = e.out;
         return e.out;
     }
-    // C2PkStale (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search): at
+    // PkStale (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search): at
     // shallow nodes a miss returns the outputs of the last lookup (usually the parent's structure, one pawn or king
     // move away) and stores nothing. The subnetwork costs ~2% of the time (0.32 misses per evaluation, ~220 ticks).
     if (h.pkStale && h.pkLast)

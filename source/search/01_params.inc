@@ -392,7 +392,7 @@
   P(C2HoldDepth, 0, 0, 16)                                                                                \
   P(C2HoldQs, 0, 0, 1)                                                                                    \
   P(C2HoldDist, 1, 1, 7)                                                                                  \
-  /* C2PkStale D (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search; OFF  */ \
+  /* PkStale D (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search; OFF  */ \
   /* at 0): at nodes of depth <= D and in quiescence a pawn-king cache miss reuses the outputs of the thread's last   */ \
   /* lookup instead of computing them (consilium/cn.cpp pawn_king). Saves up to ~2% of the time; the evaluation       */ \
   /* differs only after a pawn or king move that the cache has not seen.                                             */ \
@@ -400,7 +400,7 @@
   /* 29/10/2026, final net, base 273963: speed -2.50% / -0.87% cycles per node (mg / eg); 4+0.04 noHT +0.82 +- 3.73  */ \
   /* / 8,924 g; fixed 80k nodes +2.31 +- 6.44 / 2,854 g; fixed 10k nodes -1.62 +- 6.46 / 4,714 g. CLOSED NEUTRAL by   */ \
   /* the author (at long time controls neither the error nor the speed is visible): stays 0, no SPSA.               */ \
-  P(C2PkStale, 0, 0, 16)                                                                                  \
+  P(PkStale, 0, 0, 16)                                                                                  \
   /* PawnHistLog (29/10/2026, speed idea for an SPRT): log2 of the pawn-history rows per thread slot. 13 = the 8192 rows */ \
   /* of before (12.6 MB with one thread); smaller tables keep more of the rows the quiet score reads in cache, at the   */ \
   /* price of more pawn structures sharing a row. Takes effect at the next new game (search_clear reallocates).       */ \
@@ -1081,13 +1081,13 @@
   /*     move's expert, 2 = the pair of experts), as CorrPhase does for the corrections. 0 = one table as before.    */ \
   P(C2PawnHist, 0, 0, 2)                                                                                   \
   /*  5. Pawn-king volatility: d = change of the pawn-king skip (mover's view) made by a pawn or king move or a     */ \
-  /*     pawn capture, clamped to +-C2PkScale. Reduction (1/1024 ply at d = C2PkScale): C2PkRed signed (moves the     */ \
-  /*     subnetwork likes are reduced less, the others more), C2PkVol on |d|; C2PkOrder orders quiet pawn and king   */ \
+  /*     pawn capture, clamped to +-PkScale. Reduction (1/1024 ply at d = PkScale): PkRed signed (moves the     */ \
+  /*     subnetwork likes are reduced less, the others more), PkVol on |d|; PkOrder orders quiet pawn and king   */ \
   /*     moves. In the bench |d| < 8 in 57% of these moves, < 16 in 84%, < 32 in 99% (network units): scale 32.       */ \
-  P(C2PkRed, 0, -3072, 3072)                                                                               \
-  P(C2PkVol, 0, -3072, 3072)                                                                               \
-  P(C2PkOrder, 0, -16384, 16384)                                                                           \
-  P(C2PkScale, 32, 4, 1024)                                                                                \
+  P(PkRed, 0, -3072, 3072)                                                                               \
+  P(PkVol, 0, -3072, 3072)                                                                               \
+  P(PkOrder, 0, -16384, 16384)                                                                           \
+  P(PkScale, 32, 4, 1024)                                                                                \
   /*  5b-5d. (PkCrit, pawn breaks, the cheap ordering terms and the trust in the cuts by node type, all left off,      */ \
   /*     were retired on 11/12/2026.)                                                                                 */ \
   /*  6. (C2NmpMask, no null move per expert, became NmpNpmFloor on 22/10/2026: it only read material.)             */ \
@@ -1102,36 +1102,17 @@
   /*  pending. Code under TRIUMV_C2 in 09_history.inc and 11_queue.inc; in other builds the options do nothing.       */ \
   /*  Experts (block "C2 search ideas" above): e_us = expert of the side to move's perspective, which reads the        */ \
   /*  OPPONENT's non-pawn material (0 = at most a minor ... 7 = 26-31); e_them reads OUR material on the same scale.  */ \
-  /*  5. Regime-gated chess-knowledge ordering. With C2OrdReg 1 each baked ordering term is multiplied by a scale     */ \
-  /*     per expert (/1024; 1024 = the term as it is, so C2OrdReg 1 with every scale at 1024 is the identical tree): */ \
-  /*     C2KsExp[e_us]      KingShield (our shelter matters when the opponent has attacking material);               */ \
-  /*     C2AtkExp[e_them]   AttackOrder, AttackOrderQ (our attacks matter when we have the material);                */ \
-  /*     C2PassExp[e_us]    PassedPush, PromoOrder (a passer runs when the opponent has little to stop it);          */ \
-  /*     C2MinorExp[e_them] OutpostOrder, OutpostOrderB, BishopPairCapt (whether we still have the minors).          */ \
-  /*     The reduction credits (PassedPushRed with PassedPushNpm) live in 13_search.inc: not gated here;   */ \
-  /*     c2_reg_scale (09_history.inc) serves them when they are.                                                     */ \
-  P(C2OrdReg, 0, 0, 1)                                                                                     \
-  P(C2KsExp0, 1024, 0, 4096) P(C2KsExp1, 1024, 0, 4096) P(C2KsExp2, 1024, 0, 4096)                        \
-  P(C2KsExp3, 1024, 0, 4096) P(C2KsExp4, 1024, 0, 4096) P(C2KsExp5, 1024, 0, 4096)                        \
-  P(C2KsExp6, 1024, 0, 4096) P(C2KsExp7, 1024, 0, 4096)                                                   \
-  P(C2AtkExp0, 1024, 0, 4096) P(C2AtkExp1, 1024, 0, 4096) P(C2AtkExp2, 1024, 0, 4096)                     \
-  P(C2AtkExp3, 1024, 0, 4096) P(C2AtkExp4, 1024, 0, 4096) P(C2AtkExp5, 1024, 0, 4096)                     \
-  P(C2AtkExp6, 1024, 0, 4096) P(C2AtkExp7, 1024, 0, 4096)                                                 \
-  P(C2PassExp0, 1024, 0, 4096) P(C2PassExp1, 1024, 0, 4096) P(C2PassExp2, 1024, 0, 4096)                  \
-  P(C2PassExp3, 1024, 0, 4096) P(C2PassExp4, 1024, 0, 4096) P(C2PassExp5, 1024, 0, 4096)                  \
-  P(C2PassExp6, 1024, 0, 4096) P(C2PassExp7, 1024, 0, 4096)                                               \
-  P(C2MinorExp0, 1024, 0, 4096) P(C2MinorExp1, 1024, 0, 4096) P(C2MinorExp2, 1024, 0, 4096)               \
-  P(C2MinorExp3, 1024, 0, 4096) P(C2MinorExp4, 1024, 0, 4096) P(C2MinorExp5, 1024, 0, 4096)               \
-  P(C2MinorExp6, 1024, 0, 4096) P(C2MinorExp7, 1024, 0, 4096)                                             \
+  /*  5. (Regime-gated scales of the chess-knowledge ordering, C2OrdReg and C2Ks/Atk/Pass/MinorExp, retired on       */ \
+  /*     13/12/2026.)                                                                                                */ \
   /*  6. Structure history: a quiet-move history [piece][to] keyed by the pawn-king signature of Consilium Plebis (the    */ \
-  /*     signs of the C2StructHistBits most variable pawn-king outputs against their medians, side to move's view;   */ \
+  /*     signs of the PkHistBits most variable pawn-king outputs against their medians, side to move's view;   */ \
   /*     cache hit only, the subnetwork is never run for it: a miss gives no term and no update). Ordering only      */ \
-  /*     (score_quiets: + C2StructHistW/1024 x entry); learned with the other quiet histories (x C2StructHistUpd     */ \
-  /*     /1024, pawn-history limit, gravity of the node) while C2StructHistW is not 0. One table shared by the       */ \
+  /*     (score_quiets: + PkHistW/1024 x entry); learned with the other quiet histories (x PkHistUpd     */ \
+  /*     /1024, pawn-history limit, gravity of the node) while PkHistW is not 0. One table shared by the       */ \
   /*     threads, 4096 x 12 x 64 int16 = 6 MB on large pages, allocated in C2 builds only.                           */ \
-  P(C2StructHistW, 0, -4096, 4096)                                                                         \
-  P(C2StructHistUpd, 1024, 0, 4096)                                                                        \
-  P(C2StructHistBits, 12, 1, 12)                                                                           \
+  P(PkHistW, 0, -4096, 4096)                                                                         \
+  P(PkHistUpd, 1024, 0, 4096)                                                                        \
+  P(PkHistBits, 12, 1, 12)                                                                           \
   P(TmEffortLo, 82932, 40000, 100000)    /* share of the nodes on the best move (x100000): time ramp      */ \
   P(TmEffortHi, 101788, 60000, 140000)                                                                     \
   /* time management (in thousandths) */                                                                  \

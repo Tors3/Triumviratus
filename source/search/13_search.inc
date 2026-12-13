@@ -208,7 +208,7 @@ static constexpr bool c2_tab_any(const int (&t)[4][8]) {
 #ifdef TRIUMV_RELEASE
 static constexpr int c2_tab[4][8] = C2_TAB_LIST;
 static constexpr bool g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
-static constexpr bool g_c2_red = C2SwitchRed || C2ConvRed || C2PkRed || C2PkVol || C2AsymLmr;
+static constexpr bool g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
 #endif
 // The C2 evaluation terms (C2Conv*, C2EvalExp0..7) live in the bridge (consilium_bridge.cpp). Review 21/10/2026: they
 // were pushed only at the start of a search, so "eval" and nnperft after a setoption ran with the old values (nnperft
@@ -289,7 +289,7 @@ static void c2_tables_refresh() {
   const int t[4][8] = C2_TAB_LIST;
   std::memcpy(c2_tab, t, sizeof(c2_tab));
   g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
-  g_c2_red = C2SwitchRed || C2ConvRed || C2PkRed || C2PkVol || C2AsymLmr;
+  g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
   c2_eval_push();
   c2_cells_refresh();
 }
@@ -494,11 +494,8 @@ static inline int red_final_v80(const ThreadData &td, const NodeFrame *f, const 
                                          : (int)(mag / (unsigned long long)(256 * n.depth + LmrAllDivBase));
     r += x < 0 ? -share : share;
   }
-  if (passer) {
-    // C2OrdReg (idea 5): the same per-expert scale as the passer ordering terms, C2PassExp[e_us] of the side that has
-    // just moved (td.side ^ 1: the move is already made). C2OrdReg 0, or every scale 1024: the identical reduction.
-    r -= C2OrdReg ? c2_reg_apply(PassedPushRed, c2_reg_scales(td, td.side ^ 1).pass) : PassedPushRed;
-  }
+  if (passer)
+    r -= PassedPushRed;
   // CausalRed: a quiet move that touches none of the squares of a sibling's refutation is reduced more.
   if (CausalRed && n.causal && !tact && !gives && !passer && m != n.h.move &&
       !(((1ULL << move_from(m)) | (1ULL << move_to(m))) & n.causal))
@@ -813,8 +810,8 @@ static TRIUMV_SEARCH_CC void node_evaluate(ThreadData &td, NodeFrame *f, NodeSta
     n.eval_raw = n.h.hit ? n.h.eval_raw : tt_eval_none;
   } else {
     td.nn_disagree = -1;   // written by nn_pos_eval (consilium_bridge.h) only when the network evaluates
-    if (C2PkStale)   // shallow node: a pawn-king miss reuses the last outputs (01_params.inc)
-      nn_set_pk_stale(td.nnpos, n.depth <= C2PkStale);
+    if (PkStale)   // shallow node: a pawn-king miss reuses the last outputs (01_params.inc)
+      nn_set_pk_stale(td.nnpos, n.depth <= PkStale);
     const int plain = node_eval(td, n.h, n.eval_raw);
     n.eval_plain = plain;
     n.disagree = td.nn_disagree;   // -1 when node_eval took the evaluation from the hash
@@ -1915,8 +1912,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
                     ? (C2ConvRoot ? (us == td.root_side ? td.c2_conv_root : -td.c2_conv_root) : c2_conv_side(td, f, n))
                     : 0;
   q.c2_conv = c2_conv;
-  const bool c2_conv_red = c2_conv && C2ConvRed, c2_pk_red = (C2PkRed | C2PkVol) != 0;   // once per node
-  int c2_pk_here = INT_MIN;   // C2PkRed/C2PkVol: pawn-king skip of the node, read at its first pawn or king move
+  const bool c2_conv_red = c2_conv && C2ConvRed, c2_pk_red = (PkRed | PkVol) != 0;   // once per node
+  int c2_pk_here = INT_MIN;   // PkRed/PkVol: pawn-king skip of the node, read at its first pawn or king move
   int red_window = -1, red_window_term = 0, red_window_ours = 0;   // see red_entry_v80; ours: per 1024 of root_delta
   // Idea 2: fixed reduction term for the node (0 if off).
   const int node_red = AN ? td.dz_lmr : 0;
@@ -2133,8 +2130,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
       //  C2SwitchRed  the capture or promotion just made gave another expert to either perspective (the make's flag):
       //               the child is evaluated by another learned regime than the parent;
       //  C2ConvRed    a trade of pieces of the same class while ahead (less) or behind (more) on the conversion blend;
-      //  C2PkRed/Vol  a pawn or king move or a pawn capture: d = change of the pawn-king skip, mover's view, clamped to
-      //               +-C2PkScale, signed (moves the subnetwork likes are reduced less) and absolute (volatility);
+      //  PkRed/Vol  a pawn or king move or a pawn capture: d = change of the pawn-king skip, mover's view, clamped to
+      //               +-PkScale, signed (moves the subnetwork likes are reduced less) and absolute (volatility);
       //  C2AsymLmr    the two perspectives use different experts.
       if (g_c2_red) {
         int less = 0;
@@ -2145,8 +2142,8 @@ static TRIUMV_SEARCH_CC int move_loop(ThreadData &td, NodeFrame *f, NodeState &n
         if (C2AsymLmr && n.c2_asym)
           less += C2AsymLmr;
         if (c2_pkm) {
-          const int d = std::clamp(-c2_pk_skip(td) - c2_pk_here, -C2PkScale, C2PkScale);   // child: the other side
-          less += (C2PkRed * d + C2PkVol * std::abs(d)) / C2PkScale;
+          const int d = std::clamp(-c2_pk_skip(td) - c2_pk_here, -PkScale, PkScale);   // child: the other side
+          less += (PkRed * d + PkVol * std::abs(d)) / PkScale;
         }
         if (less > 0)
           r = std::max(r - less, std::min(r, 0));
