@@ -343,42 +343,10 @@ static inline U64 c2_pawn_salt(const ThreadData &td) {
   return C2PawnHist == 1 ? own : own ^ (salt[c2_expert(td, td.side ^ 1)] >> 7 | salt[c2_expert(td, td.side ^ 1)] << 57);
 }
 
-// ============================================================================
-// --- C2 ordering (agent ORDER) --- (21/10/2026; ideas 5 and 6 of docs/rete/C2_IDEE_FABLE_2026-10-21.md)
-// OFF by default; SPRT/SPSA pending. Parameters: 01_params.inc, block "C2 ordering" after QuietHistDecay.
-// (Idea 5, the regime-gated scales of the chess-knowledge ordering terms, C2OrdReg, was retired on 13/12/2026: most
-// of the terms it scaled had been retired with the other levers left off.)
-// ============================================================================
-
-// Idea 6, structure history keyed by the pawn-king signature (PkHistW). The pawn history (pawn_row) is keyed by
-// the exact pawn structure, so nothing passes from one structure to the next. Consilium Plebis's pawn-king subnetwork
-// groups structures the network reads alike: the signs of its PkHistBits most variable outputs against their
-// medians (nn_pk_signature, the key of CorrPkW; ~230 values over the bench at 12 bits). A quiet-move table [piece][to]
-// per signature learns "the plan for this kind of structure" once. It differs from C2PawnHist (the exact key salted by
-// expert: finer, not coarser) and from CorrPkW (a correction, not moves). Ordering only: the reductions and the history
-// pruning keep reading the flat tables (the lesson of ThreatHist). Cache hit only (compute = 0): the subnetwork is
-// never run for this key; on a miss (-1) there is no term and no update. A one-entry memo per thread keeps the key of
-// the last position asked (the update of a node asks it once per quiet move learned).
-struct alignas(64) C2StructMemo {
-  U64 hash;
-  int bits, key;
-};
-static C2StructMemo g_c2_struct_memo[MAX_THREADS];
-static inline int c2_struct_key(const ThreadData &td) {
-  C2StructMemo &mm = g_c2_struct_memo[td.thread_id];
-  const int bits = std::clamp(PkHistBits, 1, 12);   // the table has 1 << 12 rows
-  if (mm.hash == td.hash_key && mm.bits == bits)
-    return mm.key;
-  const long long s = nn_pk_signature(td.nnpos, td.bitboards, td.side == white, bits, 0);
-  if (s >= 0)   // misses are not kept: the entry may be in the cache at the next question
-    mm.hash = td.hash_key, mm.bits = bits, mm.key = (int)s;
-  return (int)s;
-}
-// The row of the current position, or null on a cache miss.
-static inline PieceToRow *c2_struct_row(const ThreadData &td) {
-  const int k = c2_struct_key(td);
-  return k >= 0 ? &g_stats.struct_rows[k] : nullptr;
-}
+// (C2 ordering, 21/10/2026, ideas 5 and 6 of docs/rete/C2_IDEE_FABLE_2026-10-21.md, both retired on 13/12/2026. Idea
+// 5 scaled the chess-knowledge ordering terms by regime (C2OrdReg); most of those terms had been retired already. Idea
+// 6, PkHistW, was a quiet-move history [piece][to] keyed by the signs of the most variable pawn-king outputs against
+// their medians, a coarser key than the exact pawn structure; it was level with Lex Hortensia at 1024 and at 2048.)
 
 // Slot of the four-entry per-band tables for this node: the piece band of Consilium (net_phase), or with C2Cells the
 // slot of the node's cell (C2CellBand). Every per-band lookup of the search goes through here.
@@ -605,7 +573,7 @@ static int corr_signal(const ThreadData &td, const NodeFrame *f) {
 }
 
 // (CorrPkW, a correction keyed by the signs of the pawn-king subnetwork outputs, closed negative at 12 and 16 bits and
-// removed 04/11/2026; nn_pk_signature stays for the structure history above.)
+// removed 04/11/2026.)
 
 static inline int corrected_eval(int v, int signal) {
   return std::clamp(v + signal / CorrEvalDiv, -TB_WIN_FLOOR + 1, TB_WIN_FLOOR - 1);   // CorrEvalDiv: was 131072

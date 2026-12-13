@@ -58,9 +58,6 @@ struct SharedStats {
   int slots = 0;                        // power of two >= number of threads
   int pawn_log = 0;                     // log2 of the pawn rows per slot the table was allocated with (PawnHistLog)
   int node_bits = 0;                    // NumaSpread: the tables are split in 1 << node_bits copies, one per node
-  // --- C2 ordering (agent ORDER) --- PkHistW: [pawn-king signature][piece][to], 4096 rows whatever the number
-  // of threads (the key takes ~230 values over the bench), shared like the pawn rows (09_history.inc).
-  PieceToRow* struct_rows = nullptr;
 };
 static SharedStats g_stats;
 // ============================================================================
@@ -172,7 +169,6 @@ static void numa_bind_cpu(int node) {
 // rows of before, 12.6 MB with one thread: its row is one of the history reads of the quiet score that wait on memory).
 constexpr int CORR_ROWS_PER_SLOT = 65536;
 static inline U64 corr_rows_node() { return (g_stats.corr_mask + 1) >> g_stats.node_bits; }
-constexpr int C2_STRUCT_ROWS = 1 << 12;   // the maximum of PkHistBits
 
 // V1 (08/10/2026, speed, identical tree): the shared tables on large pages, like TT and network. With one thread they are
 // ~21 MB (follow 5.5 MB, pawn_rows 13.6 MB, corr 1 MB) read at random at every node (5 continuation
@@ -217,8 +213,6 @@ static void shared_stats_alloc(int threads) {
   g_stats.slots     = slots;
   g_stats.node_bits = bits;
   g_stats.pawn_log  = pawn_log;
-  if (!g_stats.struct_rows)   // --- C2 ordering (agent ORDER) --- fixed size: allocated once
-    g_stats.struct_rows = lp_alloc<PieceToRow>(sizeof(PieceToRow) * C2_STRUCT_ROWS);
 }
 
 template <typename T>
@@ -251,7 +245,6 @@ static void shared_stats_reset() {
   fill_with(&g_stats.cont_corr[0][0], ((size_t)(NO_PC + 1) * 64) << g_stats.node_bits, (int16_t)HistInitContCorr);
   fill_with(g_stats.pawn_rows, (size_t)g_stats.pawn_mask + 1, (int16_t)HistInitPawn);
   fill_with(&g_stats.corr[0][0], (size_t)(g_stats.corr_mask + 1) * 2, (int16_t)HistInitCorr);
-  fill_with(g_stats.struct_rows, (size_t)C2_STRUCT_ROWS, 0);   // --- C2 ordering (agent ORDER) ---
 }
 
 static void thread_stats_reset(ThreadData &td) {
@@ -269,8 +262,9 @@ void search_clear() {
   for (auto &td : thread_data) {
     thread_stats_reset(td);
     // 21/10/2026: the pawn-king cache restarts with each game too. It holds exact outputs, so no evaluation changes,
-    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0, PkHistW) depended on what the
-    // previous searches had left in it: a second bench in the same process gave another count.
+    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0 and PkHistW, both retired) depended on
+    // what the previous searches had left in it: a second bench in the same process gave another count. PkStale, which
+    // reuses the last lookup on a miss, depends on it the same way.
     nn_pk_cache_clear(td.nnpos);
   }
   shared_stats_alloc(num_threads);   // PawnHistLog set since the last game: the pawn rows take the new size here

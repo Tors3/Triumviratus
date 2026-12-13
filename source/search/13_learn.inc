@@ -26,8 +26,7 @@
 //   on_multi_cut)                           CorrSing*
 //
 // The quiet set of a move: its main statistic (with the threat-context correction), the first-ply table, the
-// followups (the continuation tables of the six moves before), the pawn-structure table and, with PkHistW,
-// the structure table.
+// followups (the continuation tables of the six moves before) and the pawn-structure table.
 
 // The piece of the previous move (frame f[-1]) as the history tables index it. The writers that read the board take
 // the piece on the destination square, which after a promotion is the new piece, while the readers and the other
@@ -92,9 +91,6 @@ struct Learner {
 #endif
     const int pawn_scale = amount > PawnHistSplit ? PawnBonusScale : PawnMalusScale;
     hist_learn(pawn_row(td)[pc][to], amount * pawn_scale / 1024 * aux / 1024, LIM_PAWN, grav);
-    if (PkHistW)   // C2 ordering idea 6: the structure table learns only while the ordering reads it
-      if (PieceToRow *row = c2_struct_row(td))
-        hist_learn((*row)[pc][to], amount * PkHistUpd / 1024 * aux / 1024, LIM_PAWN, grav);
   }
 
   // Capture statistic of move m (piece, target square, victim), with the capture gravity of the expert.

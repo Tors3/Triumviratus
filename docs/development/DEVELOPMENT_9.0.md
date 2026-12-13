@@ -262,6 +262,16 @@ The levers waiting for a tuning run (the futility by move class, the S4 and S5 t
 stay. The search is unchanged: the bench is the same in play (269934), in analysis mode and with the Pos Solver
 components on, and the option list of a development build goes from 1,418 to about 1,110 entries.
 
+### 2.11 Levers of Consilium Plebis under review, from 13 December 2026
+
+The levers written for Consilium Plebis read its experts and its pawn-king subnetwork, and they still work with Lex
+Hortensia, which has the same parts. They are being reviewed group by group: each lever is tested with the current
+network and is then adopted, removed or kept off for later. The regime-gated scales of the ordering terms
+(`C2OrdReg` and the per-expert scales) were removed first, since most of the terms they scaled were already gone, and
+the pawn-king levers were given generic names (`PkStale`, `PkRed`, `PkVol`, `PkOrder`, `PkScale`). The first of them
+tested, a quiet history keyed by the signs of the pawn-king outputs (`PkHistW`), was level in self-play at two
+weights and is removed with its table and its options. Bench unchanged (269934).
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,

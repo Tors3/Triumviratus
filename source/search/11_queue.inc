@@ -748,22 +748,18 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   // subnetwork probe per such move (the thread's pawn-king cache; the child's evaluation hits the entry if it is played).
   const int c2_pk_order = PkOrder, c2_pk_scale = PkScale;   // read once: the stores into sc[] could alias them
   const int c2_pk_node = c2_pk_order ? c2_pk_skip(td) : 0;
-  // C2 idea 6 (21/10/2026, agent ORDER; OFF by default, SPRT pending): the structure history of the node's pawn-king
-  // signature (09_history.inc), null at 0 or on a pawn-king cache miss.
-  const int c2_sw = PkHistW;
   const int *mval = piece_values_mat(td);   // per-expert piece values of the node (see.cpp)
-  const PieceToRow *srow = c2_sw ? c2_struct_row(td) : nullptr;
 
 #if defined(TRIUMV_VERIFY_VQ)   // check: the vector scores go to vbuf, the scalar loop below fills sc, compared at the end
   int vbuf[256];
   bool vq_on = false;
 #endif
 #if defined(__AVX512F__)
-  // Vector score (quiet_vec_score), when the scalar loop has no term outside it: no structure history and no
-  // pawn-king term (both off by default). The direct checks are finished on flagged lanes. (The chess-knowledge,
-  // agreement and cheap ordering terms that used the kn_to, from_fl, w_agree and thr_fl slots were retired on
-  // 11/12/2026; the slots stay empty.)
-  if (!srow && !c2_pk_order) {
+  // Vector score (quiet_vec_score), when the scalar loop has no term outside it: no pawn-king term (off by
+  // default). The direct checks are finished on flagged lanes. (The chess-knowledge, agreement and cheap ordering
+  // terms that used the kn_to, from_fl, w_agree and thr_fl slots were retired on 11/12/2026, the structure history
+  // PkHistW on 13/12/2026; the slots stay empty.)
+  if (!c2_pk_order) {
 #if defined(TRIUMV_VERIFY_VQ)
     int *const vs = vbuf;
     vq_on = true;
@@ -803,8 +799,6 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     const int v1 = c1[pc][to], v2 = c2[pc][to];
     long long hs = (long long)hm.main * qh_order(td, us, key) + (long long)hm.pawn * prow[pc][to] +
                    (long long)hm.near_ * (v1 + v2) + (long long)hm.far_ * (c3[pc][to] + c4[pc][to] + c6[pc][to]);
-    if (srow)   // --- C2 ordering (agent ORDER) ---
-      hs += (long long)c2_sw * (*srow)[pc][to];
     int s = (int)(hs / 1024);
     if (((checks.chk[pt] >> to) & 1) && see_holds_q(td, q, m, chk_see))
       s += chk_bonus;

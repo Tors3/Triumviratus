@@ -137,12 +137,9 @@ const int* nn_pst_table();
 
 // --- C2 signals (agent B) ---
 // What only Consilium Plebis has, for the code outside the main search loop (21/10/2026). bb[12] as in nn_pos_eval.
-// nn_pk_signature: the pawn-king subnetwork of the board (from the thread's cache, computed and stored on a miss),
-// reduced to the signs of the `bits` most variable of its 32 outputs against their medians (bit i = output of rank i
-// above its median; ranks and medians measured at load): a coarse key of the pawn structure as the network reads it
-// (CorrPkW). With compute = 0 the subnetwork is never run: -1 when the board's entry is not in the cache. What the
-// subnetwork adds to the evaluation (cn::pk_effect) is used inside the bridge (C2Conv*).
-long long nn_pk_signature(void* handle, const unsigned long long* bb, int side_white, int bits, int compute);
+// What the subnetwork adds to the evaluation (cn::pk_effect) is used inside the bridge (C2Conv*). (nn_pk_signature,
+// the signs of the pawn-king outputs against their medians, lost its last reader with PkHistW on 13/12/2026; the
+// signature stays in cn.cpp for the C2B_STATS build.)
 // What the pawn-king subnetwork added to the positional output (side to move, positional units) in the last network
 // evaluation of the thread (nn_pos_eval; not refreshed by an evaluation taken from the hash). Computed only while
 // nn_want_pk_effect(1) or C2ConvW is on (one more pass of the layers after l1 per evaluation); otherwise stale/0.

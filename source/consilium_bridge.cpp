@@ -748,10 +748,6 @@ const int* nn_pst_table() {
 }
 
 // --- C2 signals (agent B) ---
-long long nn_pk_signature(void* handle, const unsigned long long* bb, int side_white, int bits, int compute) {
-    const cn::Board b{reinterpret_cast<const std::uint64_t*>(bb), nullptr, nullptr, side_white ? 0 : 1};
-    return cn::pk_signature(NET_REF, *static_cast<CnPos*>(handle)->h, b, bits, compute != 0);
-}
 #ifdef TRIUMV_FROZEN
 void nn_want_pk_effect(int on) { (void)on; }
 #else

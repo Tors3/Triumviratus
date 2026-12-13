@@ -1098,21 +1098,10 @@
   /* between one iteration and the next (14_deepen.inc) */                                                    \
   P(LowPlyFill, 102, -500, 500)          /* initial value of the low-ply history at every search            */ \
   P(QuietHistDecay, 729, 0, 1024)        /* /1024: quiet histories kept between moves                        */ \
-  /* --- C2 ordering (agent ORDER, 21/10/2026): ideas 5 and 6 of C2_IDEE_FABLE_2026-10-21. OFF by default; SPRT/SPSA */ \
-  /*  pending. Code under TRIUMV_C2 in 09_history.inc and 11_queue.inc; in other builds the options do nothing.       */ \
-  /*  Experts (block "C2 search ideas" above): e_us = expert of the side to move's perspective, which reads the        */ \
-  /*  OPPONENT's non-pawn material (0 = at most a minor ... 7 = 26-31); e_them reads OUR material on the same scale.  */ \
-  /*  5. (Regime-gated scales of the chess-knowledge ordering, C2OrdReg and C2Ks/Atk/Pass/MinorExp, retired on       */ \
-  /*     13/12/2026.)                                                                                                */ \
-  /*  6. Structure history: a quiet-move history [piece][to] keyed by the pawn-king signature of Consilium Plebis (the    */ \
-  /*     signs of the PkHistBits most variable pawn-king outputs against their medians, side to move's view;   */ \
-  /*     cache hit only, the subnetwork is never run for it: a miss gives no term and no update). Ordering only      */ \
-  /*     (score_quiets: + PkHistW/1024 x entry); learned with the other quiet histories (x PkHistUpd     */ \
-  /*     /1024, pawn-history limit, gravity of the node) while PkHistW is not 0. One table shared by the       */ \
-  /*     threads, 4096 x 12 x 64 int16 = 6 MB on large pages, allocated in C2 builds only.                           */ \
-  P(PkHistW, 0, -4096, 4096)                                                                         \
-  P(PkHistUpd, 1024, 0, 4096)                                                                        \
-  P(PkHistBits, 12, 1, 12)                                                                           \
+  /* --- C2 ordering (agent ORDER, 21/10/2026): ideas 5 and 6 of C2_IDEE_FABLE_2026-10-21, both retired. 5, the     */ \
+  /*  regime-gated scales of the chess-knowledge ordering (C2OrdReg, C2Ks/Atk/Pass/MinorExp), on 13/12/2026. 6, a    */ \
+  /*  quiet history keyed by the signs of the pawn-king outputs (PkHistW, PkHistUpd, PkHistBits), on 13/12/2026:   */ \
+  /*  level with Lex Hortensia at weight 1024 and at 2048.                                                         */ \
   P(TmEffortLo, 82932, 40000, 100000)    /* share of the nodes on the best move (x100000): time ramp      */ \
   P(TmEffortHi, 101788, 60000, 140000)                                                                     \
   /* time management (in thousandths) */                                                                  \
