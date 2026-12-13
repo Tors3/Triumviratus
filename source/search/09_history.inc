@@ -324,15 +324,7 @@ static inline int c2_pk_effect_now(ThreadData &td) {
   nn_verify_sync(td);
   return nn_pk_effect_now(td.nnpos, td.bitboards, td.occupancies, td.piece_on, td.side == white);
 }
-// The same for the position after the quiet move m of the side to move (a pawn or king move that captures nothing),
-// from the mover's view: the board is copied with the piece moved and the subnetwork is asked for the other side.
-static inline int c2_pk_skip_after(const ThreadData &td, int m) {
-  U64 bb[12];
-  std::memcpy(bb, td.bitboards, sizeof(bb));
-  const int pc = move_piece(m);
-  bb[pc] ^= (1ULL << move_from(m)) | (1ULL << move_to(m));
-  return -nn_pk_skip(td.nnpos, bb, td.side != white);
-}
+// (c2_pk_skip_after, the same value after a quiet pawn or king move, went with PkOrder on 13/12/2026.)
 // C2PawnHist: constant per expert mixed into the key of the pawn-structure history (1 = expert of the side to move,
 // 2 = pair of experts). One salt per expert, as CorrPhase has one per band for the corrections.
 static inline U64 c2_pawn_salt(const ThreadData &td) {

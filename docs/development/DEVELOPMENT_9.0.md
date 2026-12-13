@@ -270,7 +270,9 @@ network and is then adopted, removed or kept off for later. The regime-gated sca
 (`C2OrdReg` and the per-expert scales) were removed first, since most of the terms they scaled were already gone, and
 the pawn-king levers were given generic names (`PkStale`, `PkRed`, `PkVol`, `PkOrder`, `PkScale`). The first of them
 tested, a quiet history keyed by the signs of the pawn-king outputs (`PkHistW`), was level in self-play at two
-weights and is removed with its table and its options. Bench unchanged (269934).
+weights and is removed with its table and its options. The second, an ordering term for quiet pawn and king moves
+from the change they make to the pawn-king contribution (`PkOrder`), lost clearly in self-play and is removed; with
+it the quiet scores of the vector builds no longer need the scalar fallback. Bench unchanged (269934).
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 

@@ -743,11 +743,6 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   const unsigned long long lp_den = 1024ULL + (unsigned long long)ply * by_exp4(tb_e, LpDecay0, LpDecay1, LpDecay2, LpDecay3);
 #endif
   const unsigned long long lp_recip = ply < LOW_PLY_SIZE ? lp_recip_tbl[tb_e][ply] : 0;
-  // C2 idea 5 (21/10/2026, agent A; OFF by default, SPRT pending): a quiet pawn or king move is scored by the change it
-  // makes to the pawn-king skip of Consilium Plebis (mover's view, clamped to +-PkScale), PkOrder at the clamp. One
-  // subnetwork probe per such move (the thread's pawn-king cache; the child's evaluation hits the entry if it is played).
-  const int c2_pk_order = PkOrder, c2_pk_scale = PkScale;   // read once: the stores into sc[] could alias them
-  const int c2_pk_node = c2_pk_order ? c2_pk_skip(td) : 0;
   const int *mval = piece_values_mat(td);   // per-expert piece values of the node (see.cpp)
 
 #if defined(TRIUMV_VERIFY_VQ)   // check: the vector scores go to vbuf, the scalar loop below fills sc, compared at the end
@@ -755,11 +750,11 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   bool vq_on = false;
 #endif
 #if defined(__AVX512F__)
-  // Vector score (quiet_vec_score), when the scalar loop has no term outside it: no pawn-king term (off by
-  // default). The direct checks are finished on flagged lanes. (The chess-knowledge, agreement and cheap ordering
-  // terms that used the kn_to, from_fl, w_agree and thr_fl slots were retired on 11/12/2026, the structure history
-  // PkHistW on 13/12/2026; the slots stay empty.)
-  if (!c2_pk_order) {
+  // Vector score (quiet_vec_score): the scalar loop below has no term outside it. The direct checks are finished on
+  // flagged lanes. (The chess-knowledge, agreement and cheap ordering terms that used the kn_to, from_fl, w_agree and
+  // thr_fl slots were retired on 11/12/2026; the slots stay empty. The structure history PkHistW and the pawn-king
+  // ordering term PkOrder, which kept the scalar loop, were retired on 13/12/2026.)
+  {
 #if defined(TRIUMV_VERIFY_VQ)
     int *const vs = vbuf;
     vq_on = true;
@@ -814,10 +809,6 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
       if ((x < 0 ? -lq : lq) != (long long)x * 1024 / (long long)lp_den) { printf("info string AA2 WRONG: low ply\n"); fflush(stdout); abort(); }
 #endif
       s += (x < 0 ? -lq : lq) * hm.low / 1024;
-    }
-    if (c2_pk_order && (pt == P || pt == K) && !get_move_promoted(m)) {
-      const int d = std::clamp(c2_pk_skip_after(td, m) - c2_pk_node, -c2_pk_scale, c2_pk_scale);
-      s += c2_pk_order * d / c2_pk_scale;
     }
     sc[i] = s;
   }

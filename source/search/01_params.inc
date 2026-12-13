@@ -1082,11 +1082,11 @@
   P(C2PawnHist, 0, 0, 2)                                                                                   \
   /*  5. Pawn-king volatility: d = change of the pawn-king skip (mover's view) made by a pawn or king move or a     */ \
   /*     pawn capture, clamped to +-PkScale. Reduction (1/1024 ply at d = PkScale): PkRed signed (moves the     */ \
-  /*     subnetwork likes are reduced less, the others more), PkVol on |d|; PkOrder orders quiet pawn and king   */ \
-  /*     moves. In the bench |d| < 8 in 57% of these moves, < 16 in 84%, < 32 in 99% (network units): scale 32.       */ \
+  /*     subnetwork likes are reduced less, the others more), PkVol on |d|. In the bench |d| < 8 in 57% of these   */ \
+  /*     moves, < 16 in 84%, < 32 in 99% (network units): scale 32. (PkOrder, the same d as a quiet ordering term,  */ \
+  /*     was retired on 13/12/2026: negative with Lex Hortensia at 4096.)                                            */ \
   P(PkRed, 0, -3072, 3072)                                                                               \
   P(PkVol, 0, -3072, 3072)                                                                               \
-  P(PkOrder, 0, -16384, 16384)                                                                           \
   P(PkScale, 32, 4, 1024)                                                                                \
   /*  5b-5d. (PkCrit, pawn breaks, the cheap ordering terms and the trust in the cuts by node type, all left off,      */ \
   /*     were retired on 11/12/2026.)                                                                                 */ \
