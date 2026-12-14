@@ -978,25 +978,15 @@
   /*  QsFhMix when the stand alone already fails high; QsStandMix for the value the node returns at the end.    */ \
   P(QsFhMix, 441, 0, 1024)                                                                                 \
   P(QsStandMix, 462, 0, 1024)                                                                              \
-  /* PIECE VALUES (28/10/2026, author: one value per piece per expert, replacing the inherited values everywhere;  */ \
-  /*  see.cpp): value = SeeVal<type> + ExpVal<type><expert>, the expert that reads the owner's material. One table  */ \
-  /*  for the exchange evaluation, the futility and quiescence margins, the capture order, the threat terms, the    */ \
-  /*  material thresholds and the stat score of a capture. Bases at the old table 208/781/825/1276/2538 and offsets  */ \
-  /*  at 0 = the old tree. History: on Consilium Plebis the offsets measured from the network were baked at 4+0.04  */ \
-  /*  and unbaked for the pre-release of 28/10 (weaker at 30+0.3). 14/12/2026: renamed from C2Val, one column per    */ \
-  /*  expert of Lex Hortensia (6, was 8), all 0; the Plebis vector does not apply to these experts. The router of    */ \
-  /*  Lex reads only the opponent's non-pawn material, so the expert of a piece is set by its owner's pieces:        */ \
-  /*  0 none or a lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook    */ \
-  /*  with three or four minors, 5 a queen with other pieces. A type its owner cannot hold in that band has no      */ \
-  /*  option (R0 Q0, N1 B1 Q1, Q2, N3 B3 R3, Q4: offset 0 in the tables below).                                    */ \
+  /* PIECE VALUES (see.cpp): one table for the exchange evaluation, the futility and quiescence margins, the       */ \
+  /*  capture order, the threat terms, the material thresholds and the stat score of a capture.                     */ \
+  /*  History: from 28/10/2026 each value also had an offset per network expert (C2Val, then ExpVal), the expert   */ \
+  /*  that reads the owner's material. On Consilium Plebis the offsets measured from the network were baked at      */ \
+  /*  4+0.04 and unbaked for the pre-release of 28/10 (weaker at 30+0.3). On Lex Hortensia (14/12/2026) three       */ \
+  /*  self-play tests of reasoned offsets were neutral (pawns in endgames, bishops over knights with few pieces,    */ \
+  /*  minors over rooks with a queen); the offsets, their 20 options and the tables of the thread were removed.     */ \
   P(SeeValP, 208, 100, 400) P(SeeValN, 781, 500, 1100) P(SeeValB, 825, 500, 1100)                          \
   P(SeeValR, 1276, 900, 1800) P(SeeValQ, 2538, 1800, 3400)                                                 \
-  P(ExpValP0, 0, -150, 150) P(ExpValP1, 0, -150, 150) P(ExpValP2, 0, -150, 150)                            \
-  P(ExpValP3, 0, -150, 150) P(ExpValP4, 0, -150, 150) P(ExpValP5, 0, -150, 150)                            \
-  P(ExpValN0, 0, -300, 300) P(ExpValN2, 0, -300, 300) P(ExpValN4, 0, -300, 300) P(ExpValN5, 0, -300, 300)  \
-  P(ExpValB0, 0, -300, 300) P(ExpValB2, 0, -300, 300) P(ExpValB4, 0, -300, 300) P(ExpValB5, 0, -300, 300)  \
-  P(ExpValR1, 0, -400, 400) P(ExpValR2, 0, -400, 400) P(ExpValR4, 0, -400, 400) P(ExpValR5, 0, -400, 400)  \
-  P(ExpValQ3, 0, -800, 800) P(ExpValQ5, 0, -800, 800)                                                      \
   /* C2 search ideas (21/10/2026, agent A): search levers that read what only Consilium Plebis gives (the expert of each */ \
   /*  perspective from the routing table of the net, the per-move expert change written by the make, the pawn-king   */ \
   /*  subnetwork). Code under TRIUMV_C2 in 09_history, 11_queue, 12_quiesce, 13_search: in other builds the options */ \
@@ -1714,46 +1704,26 @@ bool      g_tt_move_keep  = true; // without a new move the old one is kept
 // setoption arrived, and the SEE stayed off: bench 222624 instead of 507070).
 int       g_see_pinned    = SeePinned;            // copy of SeePinned for see.cpp (see td_see_ge)
 bool      g_see_fix       = true;
-// --- Piece values (21/10/2026): copies for see.cpp, from the parameter defaults, synced at setoption.
-int       g_see_val[12]   = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
-                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
-int       g_exp_val_off[5][6] = {
-    {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
-    {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
-    {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
-    {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
-    {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
+// --- Piece values (21/10/2026): copies for see.cpp and see.h, from the parameter defaults, synced at setoption
+// (16 piece codes: kings 20000 in the exchange values and 0 as material, codes 12..15 = 0).
+int       g_see_val16[16] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
+                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000, 0, 0, 0, 0};
+int       g_mat_val16[16] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 0,
+                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 0, 0, 0, 0, 0};
 static void see_values_sync() {
   const int v[6] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
-  for (int i = 0; i < 6; i++)
-    g_see_val[i] = g_see_val[i + 6] = v[i];
-  const int off[5][6] = {
-      {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
-      {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
-      {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
-      {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
-      {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
-  std::memcpy(g_exp_val_off, off, sizeof(off));
+  for (int i = 0; i < 6; i++) {
+    g_see_val16[i] = g_see_val16[i + 6] = v[i];
+    g_mat_val16[i] = g_mat_val16[i + 6] = i == K ? 0 : v[i];
+  }
 }
 #else
 // Release (06/10/2026): this copy is a constant in see.cpp; it must match the parameter's default.
 static_assert(SeePinned == 1, "see.cpp congela g_see_pinned = 1 nella release");
-// --- Piece values (21/10/2026): see.cpp reads see_piece_values and see_val_offsets (see.h).
+// --- Piece values (21/10/2026): see.cpp and see.h read see_piece_values.
 static_assert(SeeValP == see_piece_values[P] && SeeValN == see_piece_values[N] && SeeValB == see_piece_values[B] &&
                   SeeValR == see_piece_values[R] && SeeValQ == see_piece_values[Q],
               "see.cpp freezes the SEE piece values in the release");
-static_assert([] {
-  const int off[5][6] = {
-      {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
-      {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
-      {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
-      {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
-      {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
-  for (int t = 0; t < 5; t++)
-    for (int e = 0; e < 6; e++)
-      if (off[t][e] != see_val_offsets[t][e]) return false;
-  return true;
-}(), "see.h freezes the per-expert piece-value offsets in the release");
 // Release: tt.h holds these copies as constants; they must equal the parameters.
 static_assert(TtKeepMargin == g_tt_keep_margin && TtKeepPv == g_tt_keep_pv && TtAgeWeight == g_tt_age_weight,
               "tt.h freezes the hash-table copies in the release");
@@ -1842,7 +1812,7 @@ bool set_search_param(const char* name, int value) {
     g_tt_keep_margin = TtKeepMargin;
     g_tt_keep_pv = TtKeepPv;
     g_tt_age_weight = TtAgeWeight;
-    see_values_sync();   // piece values: SeeVal* and ExpVal*
+    see_values_sync();   // piece values: SeeVal*
     param_tables_refresh();
   };
 #define TP_SET(pname, def, lo, hi)                                                                         \

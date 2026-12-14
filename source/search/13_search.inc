@@ -1538,7 +1538,7 @@ static void ordlog_oracle(ThreadData &td, NodeFrame *f, NodeState &n, int depth0
   nr.last_kind = (int8_t)(lmpc >= 0 && lmpc < 12 ? kPieceKind[lmpc] : -1);
   nr.last_victim = (int8_t)(lm > 0 && f[-1].captured >= 0 && f[-1].captured < 12 ? kPieceKind[f[-1].captured] : -1);
   int hang_n = 0, hang_max = -1;
-  const int *pv = piece_values_mat(td);   // per-expert values of the node (see.cpp)
+  const int *pv = piece_values_mat(td);   // piece values (see.cpp)
   for (U64 t = td.occupancies[us] & ~td.bitboards[K + us_off]; t; pop_lsb_bb(t)) {
     const int sq = get_ls1b_index(t), k = kPieceKind[td.piece_on[sq]];
     const int a = ol_min_attacker(td, sq, them, occ);

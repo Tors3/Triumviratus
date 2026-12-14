@@ -197,10 +197,6 @@ struct alignas(128) ThreadData {
     U64  see_pin_key;                 // position for which the fields below hold
     U64  see_pinned[2];               // pieces of each colour pinned to their own king
     U64  see_pinners[2];              // sliders of each colour that pin an enemy piece
-    // --- C2 piece values (agent SEE) --- (21/10/2026): the expert pair (White | Black << 4) the per-thread tables of
-    // the regime piece values (c2_see_val, c2_see_off, mat_val below; see.cpp) were built for, -1 = to rebuild (set at
-    // each search start). The tables are rebuilt only when the expert pair of the position changes.
-    mutable int c2_see_pair;
     int        tt_move_hist;          // hash-move statistic (13_learn.inc)
     int        nn_disagree = -1;      // |psqt - positional| of the last network evaluation (nn_pos_eval), -1 = none
     // Rete incrementale
@@ -223,11 +219,6 @@ struct alignas(128) ThreadData {
     RootLine root[256];
     U64  rb_cap;                      // RootBudget: node count at which the running scan stops (0 = no capped scan)
     int  last_pv[max_ply + 4];        // line of the previous iteration for the move pv_idx
-    // --- C2 piece values (agent SEE) --- (21/10/2026): the per-thread tables of the regime piece values (see.cpp), for
-    // the expert pair c2_see_pair above.
-    mutable int c2_see_val[16];       // SEE value per piece code: SeeVal* + offset of the owner's regime
-    mutable int c2_see_off[16];       // the offset alone; codes 12..15 = 0
-    mutable int mat_val[16];          // material value per piece code (kings 0): the table the search reads
 
     // Result, read by the driver and by the vote between threads
     int best_move;

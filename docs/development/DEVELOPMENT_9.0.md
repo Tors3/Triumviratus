@@ -285,7 +285,11 @@ values that the exchange evaluation, the futility margins and the capture order 
 the six experts of Lex Hortensia. Its router reads only the opponent's non-pawn material, so a piece's expert is set by
 its owner's pieces (none or a lone minor, a lone rook, minors with at most one rook, a lone queen, two rooks, a queen
 with other pieces); the 10 offsets for a piece its owner cannot hold in that band are dropped, which leaves 20. They
-are all 0, so the tree is unchanged.
+are all 0, so the tree is unchanged. Three self-play tests of reasoned offsets were then neutral: pawns worth more
+when their side has a lone minor, rook or queen; bishops above knights when their side has few pieces; minors above
+rooks when their side has a queen and other pieces. The offsets, their options and the tables of the thread that held
+them are removed, and every build reads one table of piece values. The release already read its constant tables with
+the offsets at 0, so the tree and the speed of the release are unchanged (bench 269934).
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 

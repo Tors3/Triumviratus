@@ -377,5 +377,4 @@ void copy_board_to_thread(ThreadData &td) {
   td.rev_window = std::min(td.fifty, td.repetition_index);
   td.ply = 0;
   td.see_pin_key = ~td.hash_key;   // SeePinned: pins to be recomputed at the first SEE
-  td.c2_see_pair = -1;             // --- C2 piece values (agent SEE) ---: regime table rebuilt at the first use
 }

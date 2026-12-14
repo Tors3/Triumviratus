@@ -743,7 +743,7 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   const unsigned long long lp_den = 1024ULL + (unsigned long long)ply * by_exp4(tb_e, LpDecay0, LpDecay1, LpDecay2, LpDecay3);
 #endif
   const unsigned long long lp_recip = ply < LOW_PLY_SIZE ? lp_recip_tbl[tb_e][ply] : 0;
-  const int *mval = piece_values_mat(td);   // per-expert piece values of the node (see.cpp)
+  const int *mval = piece_values_mat(td);   // piece values (see.cpp)
 
 #if defined(TRIUMV_VERIFY_VQ)   // check: the vector scores go to vbuf, the scalar loop below fills sc, compared at the end
   int vbuf[256];

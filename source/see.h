@@ -14,20 +14,17 @@ static constexpr int see_piece_values[12] = {
     208, 781, 825, 1276, 2538, 20000   // p n b r q k
 };
 
-// Piece values (28/10/2026): base SeeValP..SeeValQ plus an offset per type and per expert (ExpValP..ExpValQ, search/
-// 01_params.inc). The development builds read the copies g_see_val and g_exp_val_off, synced at setoption; the release
-// reads the constant tables here (identical values, static_assert in 01_params.inc).
-static constexpr int see_val_offsets[5][6] = {   // ExpValP..ExpValQ x experts 0..5 (all 0)
-    {0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0}};
+// Piece values: SeeValP..SeeValQ (search/01_params.inc), one table for every position. The release reads the constant
+// tables (here and in see.cpp, static_assert in 01_params.inc); the development builds read the copies g_see_val16
+// and g_mat_val16, synced at setoption. From 28/10 to 14/12/2026 every value also had an offset per type and per
+// network expert (C2Val, then ExpVal), in tables of the thread rebuilt when the expert pair changed; on Lex Hortensia
+// three self-play tests of reasoned offsets were neutral, and the offsets, their options and the tables were removed.
 #ifndef TRIUMV_RELEASE
-extern int g_see_val[12];          // SeeValP..SeeValQ for both colours, kings 20000
+extern int g_see_val16[16];        // SeeValP..SeeValQ for both colours, kings 20000, codes 12..15 = 0
+extern int g_mat_val16[16];        // the same as material values: kings 0
 #endif
-// Material value of every piece code in the thread's current position (base + the offset of the owner's expert;
-// kings and codes 12..15, i.e. "no piece" & 15, are 0). Refreshed when the expert pair changes (see.cpp).
+// Material value of every piece code (kings and codes 12..15, i.e. "no piece" & 15, are 0). The thread argument is
+// unused since the per-expert tables went (14/12/2026); the callers keep it.
 const int* piece_values_mat(const ThreadData& td);
 
 extern U64 pawn_attacks[2][64];
@@ -41,25 +38,15 @@ int td_see(ThreadData& td, int move);
 // looked up (see_ge_impl, see.cpp), are tested here inline with the same values; only an undecided exchange calls the
 // whole test (td_see_ge_walk), which starts again from the same bounds. Before, every call (~0.9 per node) paid the
 // out-of-line function with eight saved registers.
-const int* see_values_ext(const ThreadData& td);   // see.cpp: the values the exchange evaluation reads (kings 20000)
 int td_see_ge_walk(ThreadData& td, int move, int threshold);
+// The values the exchange evaluation reads (kings 20000).
 #ifdef TRIUMV_RELEASE
-// The release reads constant tables when every per-expert offset is 0 (the same rule as see.cpp, g_const_values).
-static constexpr bool see_values_all_const() {
-    for (int t = 0; t < 5; t++)
-        for (int e = 0; e < 6; e++)
-            if (see_val_offsets[t][e]) return false;
-    return true;
-}
 alignas(64) static constexpr int see_val16_const[16] = {see_piece_values[0], see_piece_values[1], see_piece_values[2],
     see_piece_values[3], see_piece_values[4], see_piece_values[5], see_piece_values[6], see_piece_values[7],
     see_piece_values[8], see_piece_values[9], see_piece_values[10], see_piece_values[11], 0, 0, 0, 0};
-static inline const int* see_values_of(const ThreadData& td) {
-    if constexpr (see_values_all_const()) return see_val16_const;
-    return see_values_ext(td);
-}
+static inline const int* see_values_of(const ThreadData&) { return see_val16_const; }
 #else
-static inline const int* see_values_of(const ThreadData& td) { return see_values_ext(td); }
+static inline const int* see_values_of(const ThreadData&) { return g_see_val16; }
 #endif
 static inline int td_see_ge(ThreadData& td, int move, int threshold) {
     const int to = get_move_target(move);

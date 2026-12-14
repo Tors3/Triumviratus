@@ -407,7 +407,7 @@ static GdRoot gd_root_facts(ThreadData &td) {
     const int m = td.root[i].pv[0];
     if (!get_move_capture(m) || kPieceKind[move_piece(m)] == K)
       continue;
-    const int *pv = piece_values_mat(td);   // per-expert values of the root (see.cpp)
+    const int *pv = piece_values_mat(td);   // piece values (see.cpp)
     int mover = pv[move_piece(m)];
     if (get_move_promoted(m))
       mover += pv[get_move_promoted(m) & 15] - pv[move_piece(m)];
