@@ -1206,88 +1206,60 @@
   P(EgScaleOcb, 100, 20, 120)            /* K + pawns + one bishop each, opposite colours                         */ \
   P(EgScaleRook, 100, 20, 120)           /* K + pawns + rooks only, both sides with a rook                        */ \
   P(EgScaleWing, 100, 20, 120)           /* pawns on one wing only (none on files a-c or none on f-h), otherwise  */ \
-  /* C2Regime (26/10/2026, OFF, closed): the per-band tables chosen by the C2 expert alone (slot = the most         */ \
-  /* common piece band of the expert) gave -5.0 +- 6.1 over 3,476 games at 60k nodes on ep443 (stopped by the       */ \
-  /* author): the losses sat where an expert spans two bands (9-16 and 25-28 pieces), i.e. where the pawns          */ \
-  /* decide the band. Replaced by C2Cells.                                                                          */ \
-  /* C2Cells (26/10/2026, ours, OFF): one regime system for the search, cells = C2 expert of the side to move       */ \
-  /* (C2ExpSide as for the C2 tables) x pawn-structure class: 0 few pawns (<= 6 in total), 1 closed (>= 3 rams),    */ \
-  /* 2 a passed pawn on either side, 3 normal (09_history.inc, c2_pawn_class). With 1, every table indexed by       */ \
-  /* the piece band of Consilium (RfpExp, FutExp, LmrExp, NmpExp, RazorExp, ProbCutExp, CaptFut/SeeExp,             */ \
-  /* LmpExp, LmrScale, LmrRankMix, Hl*, RfpDisThr, StGood, HeMain/HeCont, quiescence, CorrGain, CorrPhase,          */ \
-  /* CorrExpertW, ThreatBalW) reads the slot C2CellBand<e><p> of the cell; default slots: the most common           */ \
-  /* piece band of each cell over 49,594 match positions with the ep443 routing (76.6% agreement with the           */ \
-  /* band, against about 66% for the expert alone). On top, offsets per cell (C2c<family><e><p>, 0 = none)          */ \
-  /* for reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring, ProbCut             */ \
-  /* margin and move count (/1024): the levers of the SPSA on the final network.                                    */ \
-  /* C2Cells 1 = tables by cell, corrections keyed by the cell's slot (4 keys); 2 = corrections keyed by cell (32).   */ \
-  /* 2 lost -21.3 +- 16.8 / 458 at 60k nodes (26/10). The OFFSETS C2c* do not need C2Cells (author, 26/10: split    */ \
-  /* byte-identical): they add to the piece-band tables, any offset not 0 turns the cells on, all 0 = identical tree.*/ \
-  P(C2Cells, 0, 0, 2)                                                                                                 \
-  P(C2CellBand00, 0, 0, 3) P(C2CellBand01, 1, 0, 3) P(C2CellBand02, 1, 0, 3) P(C2CellBand03, 1, 0, 3)                 \
-  P(C2CellBand10, 0, 0, 3) P(C2CellBand11, 1, 0, 3) P(C2CellBand12, 1, 0, 3) P(C2CellBand13, 1, 0, 3)                 \
-  P(C2CellBand20, 1, 0, 3) P(C2CellBand21, 2, 0, 3) P(C2CellBand22, 1, 0, 3) P(C2CellBand23, 1, 0, 3)                 \
-  P(C2CellBand30, 0, 0, 3) P(C2CellBand31, 2, 0, 3) P(C2CellBand32, 1, 0, 3) P(C2CellBand33, 1, 0, 3)                 \
-  P(C2CellBand40, 1, 0, 3) P(C2CellBand41, 2, 0, 3) P(C2CellBand42, 2, 0, 3) P(C2CellBand43, 2, 0, 3)                 \
-  P(C2CellBand50, 1, 0, 3) P(C2CellBand51, 2, 0, 3) P(C2CellBand52, 2, 0, 3) P(C2CellBand53, 2, 0, 3)                 \
-  P(C2CellBand60, 2, 0, 3) P(C2CellBand61, 3, 0, 3) P(C2CellBand62, 2, 0, 3) P(C2CellBand63, 3, 0, 3)                 \
-  P(C2CellBand70, 2, 0, 3) P(C2CellBand71, 3, 0, 3) P(C2CellBand72, 3, 0, 3) P(C2CellBand73, 3, 0, 3)                 \
-  P(C2cRfp00, 0, -40, 40) P(C2cRfp01, 0, -40, 40) P(C2cRfp02, 0, -40, 40) P(C2cRfp03, 0, -40, 40)                     \
-  P(C2cRfp10, 0, -40, 40) P(C2cRfp11, 0, -40, 40) P(C2cRfp12, 0, -40, 40) P(C2cRfp13, 0, -40, 40)                     \
-  P(C2cRfp20, 0, -40, 40) P(C2cRfp21, 0, -40, 40) P(C2cRfp22, 0, -40, 40) P(C2cRfp23, 0, -40, 40)                     \
-  P(C2cRfp30, 0, -40, 40) P(C2cRfp31, 0, -40, 40) P(C2cRfp32, 0, -40, 40) P(C2cRfp33, 0, -40, 40)                     \
-  P(C2cRfp40, 0, -40, 40) P(C2cRfp41, 0, -40, 40) P(C2cRfp42, 0, -40, 40) P(C2cRfp43, 0, -40, 40)                     \
-  P(C2cRfp50, 0, -40, 40) P(C2cRfp51, 0, -40, 40) P(C2cRfp52, 0, -40, 40) P(C2cRfp53, 0, -40, 40)                     \
-  P(C2cRfp60, 0, -40, 40) P(C2cRfp61, 0, -40, 40) P(C2cRfp62, 0, -40, 40) P(C2cRfp63, 0, -40, 40)                     \
-  P(C2cRfp70, 0, -40, 40) P(C2cRfp71, 0, -40, 40) P(C2cRfp72, 0, -40, 40) P(C2cRfp73, 0, -40, 40)                     \
-  P(C2cFut00, 0, -200, 200) P(C2cFut01, 0, -200, 200) P(C2cFut02, 0, -200, 200) P(C2cFut03, 0, -200, 200)             \
-  P(C2cFut10, 0, -200, 200) P(C2cFut11, 0, -200, 200) P(C2cFut12, 0, -200, 200) P(C2cFut13, 0, -200, 200)             \
-  P(C2cFut20, 0, -200, 200) P(C2cFut21, 0, -200, 200) P(C2cFut22, 0, -200, 200) P(C2cFut23, 0, -200, 200)             \
-  P(C2cFut30, 0, -200, 200) P(C2cFut31, 0, -200, 200) P(C2cFut32, 0, -200, 200) P(C2cFut33, 0, -200, 200)             \
-  P(C2cFut40, 0, -200, 200) P(C2cFut41, 0, -200, 200) P(C2cFut42, 0, -200, 200) P(C2cFut43, 0, -200, 200)             \
-  P(C2cFut50, 0, -200, 200) P(C2cFut51, 0, -200, 200) P(C2cFut52, 0, -200, 200) P(C2cFut53, 0, -200, 200)             \
-  P(C2cFut60, 0, -200, 200) P(C2cFut61, 0, -200, 200) P(C2cFut62, 0, -200, 200) P(C2cFut63, 0, -200, 200)             \
-  P(C2cFut70, 0, -200, 200) P(C2cFut71, 0, -200, 200) P(C2cFut72, 0, -200, 200) P(C2cFut73, 0, -200, 200)             \
-  P(C2cLmr00, 0, -1536, 1536) P(C2cLmr01, 0, -1536, 1536) P(C2cLmr02, 0, -1536, 1536) P(C2cLmr03, 0, -1536, 1536)     \
-  P(C2cLmr10, 0, -1536, 1536) P(C2cLmr11, 0, -1536, 1536) P(C2cLmr12, 0, -1536, 1536) P(C2cLmr13, 0, -1536, 1536)     \
-  P(C2cLmr20, 0, -1536, 1536) P(C2cLmr21, 0, -1536, 1536) P(C2cLmr22, 0, -1536, 1536) P(C2cLmr23, 0, -1536, 1536)     \
-  P(C2cLmr30, 0, -1536, 1536) P(C2cLmr31, 0, -1536, 1536) P(C2cLmr32, 0, -1536, 1536) P(C2cLmr33, 0, -1536, 1536)     \
-  P(C2cLmr40, 0, -1536, 1536) P(C2cLmr41, 0, -1536, 1536) P(C2cLmr42, 0, -1536, 1536) P(C2cLmr43, 0, -1536, 1536)     \
-  P(C2cLmr50, 0, -1536, 1536) P(C2cLmr51, 0, -1536, 1536) P(C2cLmr52, 0, -1536, 1536) P(C2cLmr53, 0, -1536, 1536)     \
-  P(C2cLmr60, 0, -1536, 1536) P(C2cLmr61, 0, -1536, 1536) P(C2cLmr62, 0, -1536, 1536) P(C2cLmr63, 0, -1536, 1536)     \
-  P(C2cLmr70, 0, -1536, 1536) P(C2cLmr71, 0, -1536, 1536) P(C2cLmr72, 0, -1536, 1536) P(C2cLmr73, 0, -1536, 1536)     \
-  P(C2cNmp00, 0, -200, 200) P(C2cNmp01, 0, -200, 200) P(C2cNmp02, 0, -200, 200) P(C2cNmp03, 0, -200, 200)             \
-  P(C2cNmp10, 0, -200, 200) P(C2cNmp11, 0, -200, 200) P(C2cNmp12, 0, -200, 200) P(C2cNmp13, 0, -200, 200)             \
-  P(C2cNmp20, 0, -200, 200) P(C2cNmp21, 0, -200, 200) P(C2cNmp22, 0, -200, 200) P(C2cNmp23, 0, -200, 200)             \
-  P(C2cNmp30, 0, -200, 200) P(C2cNmp31, 0, -200, 200) P(C2cNmp32, 0, -200, 200) P(C2cNmp33, 0, -200, 200)             \
-  P(C2cNmp40, 0, -200, 200) P(C2cNmp41, 0, -200, 200) P(C2cNmp42, 0, -200, 200) P(C2cNmp43, 0, -200, 200)             \
-  P(C2cNmp50, 0, -200, 200) P(C2cNmp51, 0, -200, 200) P(C2cNmp52, 0, -200, 200) P(C2cNmp53, 0, -200, 200)             \
-  P(C2cNmp60, 0, -200, 200) P(C2cNmp61, 0, -200, 200) P(C2cNmp62, 0, -200, 200) P(C2cNmp63, 0, -200, 200)             \
-  P(C2cNmp70, 0, -200, 200) P(C2cNmp71, 0, -200, 200) P(C2cNmp72, 0, -200, 200) P(C2cNmp73, 0, -200, 200)             \
-  P(C2cRaz00, 0, -400, 400) P(C2cRaz01, 0, -400, 400) P(C2cRaz02, 0, -400, 400) P(C2cRaz03, 0, -400, 400)             \
-  P(C2cRaz10, 0, -400, 400) P(C2cRaz11, 0, -400, 400) P(C2cRaz12, 0, -400, 400) P(C2cRaz13, 0, -400, 400)             \
-  P(C2cRaz20, 0, -400, 400) P(C2cRaz21, 0, -400, 400) P(C2cRaz22, 0, -400, 400) P(C2cRaz23, 0, -400, 400)             \
-  P(C2cRaz30, 0, -400, 400) P(C2cRaz31, 0, -400, 400) P(C2cRaz32, 0, -400, 400) P(C2cRaz33, 0, -400, 400)             \
-  P(C2cRaz40, 0, -400, 400) P(C2cRaz41, 0, -400, 400) P(C2cRaz42, 0, -400, 400) P(C2cRaz43, 0, -400, 400)             \
-  P(C2cRaz50, 0, -400, 400) P(C2cRaz51, 0, -400, 400) P(C2cRaz52, 0, -400, 400) P(C2cRaz53, 0, -400, 400)             \
-  P(C2cRaz60, 0, -400, 400) P(C2cRaz61, 0, -400, 400) P(C2cRaz62, 0, -400, 400) P(C2cRaz63, 0, -400, 400)             \
-  P(C2cRaz70, 0, -400, 400) P(C2cRaz71, 0, -400, 400) P(C2cRaz72, 0, -400, 400) P(C2cRaz73, 0, -400, 400)             \
-  P(C2cPcut00, 0, -200, 200) P(C2cPcut01, 0, -200, 200) P(C2cPcut02, 0, -200, 200) P(C2cPcut03, 0, -200, 200)         \
-  P(C2cPcut10, 0, -200, 200) P(C2cPcut11, 0, -200, 200) P(C2cPcut12, 0, -200, 200) P(C2cPcut13, 0, -200, 200)         \
-  P(C2cPcut20, 0, -200, 200) P(C2cPcut21, 0, -200, 200) P(C2cPcut22, 0, -200, 200) P(C2cPcut23, 0, -200, 200)         \
-  P(C2cPcut30, 0, -200, 200) P(C2cPcut31, 0, -200, 200) P(C2cPcut32, 0, -200, 200) P(C2cPcut33, 0, -200, 200)         \
-  P(C2cPcut40, 0, -200, 200) P(C2cPcut41, 0, -200, 200) P(C2cPcut42, 0, -200, 200) P(C2cPcut43, 0, -200, 200)         \
-  P(C2cPcut50, 0, -200, 200) P(C2cPcut51, 0, -200, 200) P(C2cPcut52, 0, -200, 200) P(C2cPcut53, 0, -200, 200)         \
-  P(C2cPcut60, 0, -200, 200) P(C2cPcut61, 0, -200, 200) P(C2cPcut62, 0, -200, 200) P(C2cPcut63, 0, -200, 200)         \
-  P(C2cPcut70, 0, -200, 200) P(C2cPcut71, 0, -200, 200) P(C2cPcut72, 0, -200, 200) P(C2cPcut73, 0, -200, 200)         \
-  P(C2cLmp00, 0, -1024, 1024) P(C2cLmp01, 0, -1024, 1024) P(C2cLmp02, 0, -1024, 1024) P(C2cLmp03, 0, -1024, 1024)     \
-  P(C2cLmp10, 0, -1024, 1024) P(C2cLmp11, 0, -1024, 1024) P(C2cLmp12, 0, -1024, 1024) P(C2cLmp13, 0, -1024, 1024)     \
-  P(C2cLmp20, 0, -1024, 1024) P(C2cLmp21, 0, -1024, 1024) P(C2cLmp22, 0, -1024, 1024) P(C2cLmp23, 0, -1024, 1024)     \
-  P(C2cLmp30, 0, -1024, 1024) P(C2cLmp31, 0, -1024, 1024) P(C2cLmp32, 0, -1024, 1024) P(C2cLmp33, 0, -1024, 1024)     \
-  P(C2cLmp40, 0, -1024, 1024) P(C2cLmp41, 0, -1024, 1024) P(C2cLmp42, 0, -1024, 1024) P(C2cLmp43, 0, -1024, 1024)     \
-  P(C2cLmp50, 0, -1024, 1024) P(C2cLmp51, 0, -1024, 1024) P(C2cLmp52, 0, -1024, 1024) P(C2cLmp53, 0, -1024, 1024)     \
-  P(C2cLmp60, 0, -1024, 1024) P(C2cLmp61, 0, -1024, 1024) P(C2cLmp62, 0, -1024, 1024) P(C2cLmp63, 0, -1024, 1024)     \
-  P(C2cLmp70, 0, -1024, 1024) P(C2cLmp71, 0, -1024, 1024) P(C2cLmp72, 0, -1024, 1024) P(C2cLmp73, 0, -1024, 1024)     \
+  /* CELLS (26/10/2026, ours, offsets at 0): cell = expert of the side to move (C2ExpSide) x pawn-structure class:   */ \
+  /*  0 few pawns (<= 6 in total), 1 closed (>= 3 rams), 2 a passed pawn on either side, 3 normal (09_history.inc,  */ \
+  /*  pawn_class). With Lex Hortensia the expert of the side to move is set by the opponent's pieces: 0 none or a   */ \
+  /*  lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook with three  */ \
+  /*  or four minors, 5 a queen with other pieces; 24 cells. Offsets per cell, Cell<family><e><p>, added to the     */ \
+  /*  piece-band tables: reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring,    */ \
+  /*  ProbCut margin and move count (/1024). All 0 = the identical tree (the node does not compute its cell).      */ \
+  /*  History: C2Regime (the per-band tables chosen by the expert alone, -5.0 +- 6.1 / 3,476 at 60k nodes) and     */ \
+  /*  C2Cells (the same tables chosen by the cell through a map C2CellBand; with corrections keyed by cell          */ \
+  /*  -21.3 +- 16.8 / 458; the slots alone were never measured) were closed on Consilium Plebis. On 14/12/2026 the   */ \
+  /*  switch C2Cells and its map, built from the Plebis routing, were removed, the offsets renamed from C2c and cut  */ \
+  /*  to the six experts of Lex Hortensia (were 8).                                                                  */ \
+  P(CellRfp00, 0, -40, 40) P(CellRfp01, 0, -40, 40) P(CellRfp02, 0, -40, 40) P(CellRfp03, 0, -40, 40)                 \
+  P(CellRfp10, 0, -40, 40) P(CellRfp11, 0, -40, 40) P(CellRfp12, 0, -40, 40) P(CellRfp13, 0, -40, 40)                 \
+  P(CellRfp20, 0, -40, 40) P(CellRfp21, 0, -40, 40) P(CellRfp22, 0, -40, 40) P(CellRfp23, 0, -40, 40)                 \
+  P(CellRfp30, 0, -40, 40) P(CellRfp31, 0, -40, 40) P(CellRfp32, 0, -40, 40) P(CellRfp33, 0, -40, 40)                 \
+  P(CellRfp40, 0, -40, 40) P(CellRfp41, 0, -40, 40) P(CellRfp42, 0, -40, 40) P(CellRfp43, 0, -40, 40)                 \
+  P(CellRfp50, 0, -40, 40) P(CellRfp51, 0, -40, 40) P(CellRfp52, 0, -40, 40) P(CellRfp53, 0, -40, 40)                 \
+  P(CellFut00, 0, -200, 200) P(CellFut01, 0, -200, 200) P(CellFut02, 0, -200, 200) P(CellFut03, 0, -200, 200)         \
+  P(CellFut10, 0, -200, 200) P(CellFut11, 0, -200, 200) P(CellFut12, 0, -200, 200) P(CellFut13, 0, -200, 200)         \
+  P(CellFut20, 0, -200, 200) P(CellFut21, 0, -200, 200) P(CellFut22, 0, -200, 200) P(CellFut23, 0, -200, 200)         \
+  P(CellFut30, 0, -200, 200) P(CellFut31, 0, -200, 200) P(CellFut32, 0, -200, 200) P(CellFut33, 0, -200, 200)         \
+  P(CellFut40, 0, -200, 200) P(CellFut41, 0, -200, 200) P(CellFut42, 0, -200, 200) P(CellFut43, 0, -200, 200)         \
+  P(CellFut50, 0, -200, 200) P(CellFut51, 0, -200, 200) P(CellFut52, 0, -200, 200) P(CellFut53, 0, -200, 200)         \
+  P(CellLmr00, 0, -1536, 1536) P(CellLmr01, 0, -1536, 1536) P(CellLmr02, 0, -1536, 1536) P(CellLmr03, 0, -1536, 1536) \
+  P(CellLmr10, 0, -1536, 1536) P(CellLmr11, 0, -1536, 1536) P(CellLmr12, 0, -1536, 1536) P(CellLmr13, 0, -1536, 1536) \
+  P(CellLmr20, 0, -1536, 1536) P(CellLmr21, 0, -1536, 1536) P(CellLmr22, 0, -1536, 1536) P(CellLmr23, 0, -1536, 1536) \
+  P(CellLmr30, 0, -1536, 1536) P(CellLmr31, 0, -1536, 1536) P(CellLmr32, 0, -1536, 1536) P(CellLmr33, 0, -1536, 1536) \
+  P(CellLmr40, 0, -1536, 1536) P(CellLmr41, 0, -1536, 1536) P(CellLmr42, 0, -1536, 1536) P(CellLmr43, 0, -1536, 1536) \
+  P(CellLmr50, 0, -1536, 1536) P(CellLmr51, 0, -1536, 1536) P(CellLmr52, 0, -1536, 1536) P(CellLmr53, 0, -1536, 1536) \
+  P(CellNmp00, 0, -200, 200) P(CellNmp01, 0, -200, 200) P(CellNmp02, 0, -200, 200) P(CellNmp03, 0, -200, 200)         \
+  P(CellNmp10, 0, -200, 200) P(CellNmp11, 0, -200, 200) P(CellNmp12, 0, -200, 200) P(CellNmp13, 0, -200, 200)         \
+  P(CellNmp20, 0, -200, 200) P(CellNmp21, 0, -200, 200) P(CellNmp22, 0, -200, 200) P(CellNmp23, 0, -200, 200)         \
+  P(CellNmp30, 0, -200, 200) P(CellNmp31, 0, -200, 200) P(CellNmp32, 0, -200, 200) P(CellNmp33, 0, -200, 200)         \
+  P(CellNmp40, 0, -200, 200) P(CellNmp41, 0, -200, 200) P(CellNmp42, 0, -200, 200) P(CellNmp43, 0, -200, 200)         \
+  P(CellNmp50, 0, -200, 200) P(CellNmp51, 0, -200, 200) P(CellNmp52, 0, -200, 200) P(CellNmp53, 0, -200, 200)         \
+  P(CellRaz00, 0, -400, 400) P(CellRaz01, 0, -400, 400) P(CellRaz02, 0, -400, 400) P(CellRaz03, 0, -400, 400)         \
+  P(CellRaz10, 0, -400, 400) P(CellRaz11, 0, -400, 400) P(CellRaz12, 0, -400, 400) P(CellRaz13, 0, -400, 400)         \
+  P(CellRaz20, 0, -400, 400) P(CellRaz21, 0, -400, 400) P(CellRaz22, 0, -400, 400) P(CellRaz23, 0, -400, 400)         \
+  P(CellRaz30, 0, -400, 400) P(CellRaz31, 0, -400, 400) P(CellRaz32, 0, -400, 400) P(CellRaz33, 0, -400, 400)         \
+  P(CellRaz40, 0, -400, 400) P(CellRaz41, 0, -400, 400) P(CellRaz42, 0, -400, 400) P(CellRaz43, 0, -400, 400)         \
+  P(CellRaz50, 0, -400, 400) P(CellRaz51, 0, -400, 400) P(CellRaz52, 0, -400, 400) P(CellRaz53, 0, -400, 400)         \
+  P(CellPcut00, 0, -200, 200) P(CellPcut01, 0, -200, 200) P(CellPcut02, 0, -200, 200) P(CellPcut03, 0, -200, 200)     \
+  P(CellPcut10, 0, -200, 200) P(CellPcut11, 0, -200, 200) P(CellPcut12, 0, -200, 200) P(CellPcut13, 0, -200, 200)     \
+  P(CellPcut20, 0, -200, 200) P(CellPcut21, 0, -200, 200) P(CellPcut22, 0, -200, 200) P(CellPcut23, 0, -200, 200)     \
+  P(CellPcut30, 0, -200, 200) P(CellPcut31, 0, -200, 200) P(CellPcut32, 0, -200, 200) P(CellPcut33, 0, -200, 200)     \
+  P(CellPcut40, 0, -200, 200) P(CellPcut41, 0, -200, 200) P(CellPcut42, 0, -200, 200) P(CellPcut43, 0, -200, 200)     \
+  P(CellPcut50, 0, -200, 200) P(CellPcut51, 0, -200, 200) P(CellPcut52, 0, -200, 200) P(CellPcut53, 0, -200, 200)     \
+  P(CellLmp00, 0, -1024, 1024) P(CellLmp01, 0, -1024, 1024) P(CellLmp02, 0, -1024, 1024) P(CellLmp03, 0, -1024, 1024) \
+  P(CellLmp10, 0, -1024, 1024) P(CellLmp11, 0, -1024, 1024) P(CellLmp12, 0, -1024, 1024) P(CellLmp13, 0, -1024, 1024) \
+  P(CellLmp20, 0, -1024, 1024) P(CellLmp21, 0, -1024, 1024) P(CellLmp22, 0, -1024, 1024) P(CellLmp23, 0, -1024, 1024) \
+  P(CellLmp30, 0, -1024, 1024) P(CellLmp31, 0, -1024, 1024) P(CellLmp32, 0, -1024, 1024) P(CellLmp33, 0, -1024, 1024) \
+  P(CellLmp40, 0, -1024, 1024) P(CellLmp41, 0, -1024, 1024) P(CellLmp42, 0, -1024, 1024) P(CellLmp43, 0, -1024, 1024) \
+  P(CellLmp50, 0, -1024, 1024) P(CellLmp51, 0, -1024, 1024) P(CellLmp52, 0, -1024, 1024) P(CellLmp53, 0, -1024, 1024) \
   /* ExpertFix (20/10/2026, OFF, 32 = -27.7 +- 18.2 over 352 g. at 10+0.1 HT) removed on 26/10/2026 with the    */ \
   /* Consilium network it acted on; its Consilium Plebis form C2HoldRoot was removed on 27/10/2026 (H0).            */ \
   /* Base of our own (budget_own, 14_deepen.inc, 20/10/2026): moves left from material and ply, share of the      */ \

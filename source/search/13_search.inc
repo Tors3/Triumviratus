@@ -49,7 +49,7 @@ struct NodeState {
   // C2 search ideas (agent A): the Consilium Plebis experts of the node, read only when an idea needs them (g_c2_node).
   int  c2e;                      // expert indexing the C2 margin tables (C2ExpSide: ours or the opponent's perspective)
   int  c2_own;                   // expert of the opponent's perspective: it reads the material of the side to move
-  int  cell;                     // C2Cells: expert x pawn-structure cell (0..31), 0 when off
+  int  cell;                     // expert x pawn-structure cell (0..23), 0 when every Cell* offset is 0
   bool c2_asym;                  // the two perspectives use different experts
   int  c2_pk;                    // conversion push (C2ConvPkSrc 1): exact pawn-king effect of this node, INT_MIN = not read
   int  c2_imb;                   // C2Imb*: +1 ahead, -1 behind by material class and evaluation, 0 otherwise or off
@@ -219,69 +219,55 @@ static void c2_eval_push() {
                             C2EvalExp4, C2EvalExp5, C2EvalExp6, C2EvalExp7};
   nn_set_c2_eval(conv, exp_scale);
 }
-// Offsets per cell (C2 expert x pawn-structure class, 01_params.inc) for reverse futility, quiet futility, LMR, null
-// move, razoring, ProbCut and move count, added on top of the per-band tables where those rules read them. They do not
-// depend on C2Cells (author, 26/10: "split it while staying byte-identical"): the piece bands stay the base, all offsets
-// 0 = the identical tree, and any offset not 0 turns the cell on (g_cell_on: the node computes its cell). C2Cells 1/2
-// replaces the band by the cell's slot instead (experimental, lost). Dev: rebuilt at every setoption.
-#define C2_CELL_LIST                                                                                                         \
-  {{C2cRfp00, C2cRfp01, C2cRfp02, C2cRfp03, C2cRfp10, C2cRfp11, C2cRfp12, C2cRfp13,                                   \
-    C2cRfp20, C2cRfp21, C2cRfp22, C2cRfp23, C2cRfp30, C2cRfp31, C2cRfp32, C2cRfp33,                                   \
-    C2cRfp40, C2cRfp41, C2cRfp42, C2cRfp43, C2cRfp50, C2cRfp51, C2cRfp52, C2cRfp53,                                   \
-    C2cRfp60, C2cRfp61, C2cRfp62, C2cRfp63, C2cRfp70, C2cRfp71, C2cRfp72, C2cRfp73},                                  \
-   {C2cFut00, C2cFut01, C2cFut02, C2cFut03, C2cFut10, C2cFut11, C2cFut12, C2cFut13,                                   \
-    C2cFut20, C2cFut21, C2cFut22, C2cFut23, C2cFut30, C2cFut31, C2cFut32, C2cFut33,                                   \
-    C2cFut40, C2cFut41, C2cFut42, C2cFut43, C2cFut50, C2cFut51, C2cFut52, C2cFut53,                                   \
-    C2cFut60, C2cFut61, C2cFut62, C2cFut63, C2cFut70, C2cFut71, C2cFut72, C2cFut73},                                  \
-   {C2cLmr00, C2cLmr01, C2cLmr02, C2cLmr03, C2cLmr10, C2cLmr11, C2cLmr12, C2cLmr13,                                   \
-    C2cLmr20, C2cLmr21, C2cLmr22, C2cLmr23, C2cLmr30, C2cLmr31, C2cLmr32, C2cLmr33,                                   \
-    C2cLmr40, C2cLmr41, C2cLmr42, C2cLmr43, C2cLmr50, C2cLmr51, C2cLmr52, C2cLmr53,                                   \
-    C2cLmr60, C2cLmr61, C2cLmr62, C2cLmr63, C2cLmr70, C2cLmr71, C2cLmr72, C2cLmr73},                                  \
-   {C2cNmp00, C2cNmp01, C2cNmp02, C2cNmp03, C2cNmp10, C2cNmp11, C2cNmp12, C2cNmp13,                                   \
-    C2cNmp20, C2cNmp21, C2cNmp22, C2cNmp23, C2cNmp30, C2cNmp31, C2cNmp32, C2cNmp33,                                   \
-    C2cNmp40, C2cNmp41, C2cNmp42, C2cNmp43, C2cNmp50, C2cNmp51, C2cNmp52, C2cNmp53,                                   \
-    C2cNmp60, C2cNmp61, C2cNmp62, C2cNmp63, C2cNmp70, C2cNmp71, C2cNmp72, C2cNmp73},                                  \
-   {C2cRaz00, C2cRaz01, C2cRaz02, C2cRaz03, C2cRaz10, C2cRaz11, C2cRaz12, C2cRaz13,                                   \
-    C2cRaz20, C2cRaz21, C2cRaz22, C2cRaz23, C2cRaz30, C2cRaz31, C2cRaz32, C2cRaz33,                                   \
-    C2cRaz40, C2cRaz41, C2cRaz42, C2cRaz43, C2cRaz50, C2cRaz51, C2cRaz52, C2cRaz53,                                   \
-    C2cRaz60, C2cRaz61, C2cRaz62, C2cRaz63, C2cRaz70, C2cRaz71, C2cRaz72, C2cRaz73},                                  \
-   {C2cPcut00, C2cPcut01, C2cPcut02, C2cPcut03, C2cPcut10, C2cPcut11, C2cPcut12, C2cPcut13,                           \
-    C2cPcut20, C2cPcut21, C2cPcut22, C2cPcut23, C2cPcut30, C2cPcut31, C2cPcut32, C2cPcut33,                           \
-    C2cPcut40, C2cPcut41, C2cPcut42, C2cPcut43, C2cPcut50, C2cPcut51, C2cPcut52, C2cPcut53,                           \
-    C2cPcut60, C2cPcut61, C2cPcut62, C2cPcut63, C2cPcut70, C2cPcut71, C2cPcut72, C2cPcut73},                          \
-   {C2cLmp00, C2cLmp01, C2cLmp02, C2cLmp03, C2cLmp10, C2cLmp11, C2cLmp12, C2cLmp13,                                   \
-    C2cLmp20, C2cLmp21, C2cLmp22, C2cLmp23, C2cLmp30, C2cLmp31, C2cLmp32, C2cLmp33,                                   \
-    C2cLmp40, C2cLmp41, C2cLmp42, C2cLmp43, C2cLmp50, C2cLmp51, C2cLmp52, C2cLmp53,                                   \
-    C2cLmp60, C2cLmp61, C2cLmp62, C2cLmp63, C2cLmp70, C2cLmp71, C2cLmp72, C2cLmp73}}
-enum { C2C_RFP, C2C_FUT, C2C_LMR, C2C_NMP, C2C_RAZ, C2C_PCUT, C2C_LMP };
-static constexpr bool cell_tab_any(const int (&t)[7][32]) {
+// Offsets per cell (expert of the side to move x pawn-structure class, 24 cells; 01_params.inc) for reverse futility,
+// quiet futility, LMR, null move, razoring, ProbCut and move count, added on top of the per-band tables where those
+// rules read them. All offsets 0 = the identical tree, and any offset not 0 turns the cell on (g_cell_on: the node
+// computes its cell). Dev: rebuilt at every setoption.
+#define CELL_LIST                                                                                                       \
+  {{CellRfp00, CellRfp01, CellRfp02, CellRfp03, CellRfp10, CellRfp11, CellRfp12, CellRfp13,                           \
+    CellRfp20, CellRfp21, CellRfp22, CellRfp23, CellRfp30, CellRfp31, CellRfp32, CellRfp33,                           \
+    CellRfp40, CellRfp41, CellRfp42, CellRfp43, CellRfp50, CellRfp51, CellRfp52, CellRfp53},                          \
+   {CellFut00, CellFut01, CellFut02, CellFut03, CellFut10, CellFut11, CellFut12, CellFut13,                           \
+    CellFut20, CellFut21, CellFut22, CellFut23, CellFut30, CellFut31, CellFut32, CellFut33,                           \
+    CellFut40, CellFut41, CellFut42, CellFut43, CellFut50, CellFut51, CellFut52, CellFut53},                          \
+   {CellLmr00, CellLmr01, CellLmr02, CellLmr03, CellLmr10, CellLmr11, CellLmr12, CellLmr13,                           \
+    CellLmr20, CellLmr21, CellLmr22, CellLmr23, CellLmr30, CellLmr31, CellLmr32, CellLmr33,                           \
+    CellLmr40, CellLmr41, CellLmr42, CellLmr43, CellLmr50, CellLmr51, CellLmr52, CellLmr53},                          \
+   {CellNmp00, CellNmp01, CellNmp02, CellNmp03, CellNmp10, CellNmp11, CellNmp12, CellNmp13,                           \
+    CellNmp20, CellNmp21, CellNmp22, CellNmp23, CellNmp30, CellNmp31, CellNmp32, CellNmp33,                           \
+    CellNmp40, CellNmp41, CellNmp42, CellNmp43, CellNmp50, CellNmp51, CellNmp52, CellNmp53},                          \
+   {CellRaz00, CellRaz01, CellRaz02, CellRaz03, CellRaz10, CellRaz11, CellRaz12, CellRaz13,                           \
+    CellRaz20, CellRaz21, CellRaz22, CellRaz23, CellRaz30, CellRaz31, CellRaz32, CellRaz33,                           \
+    CellRaz40, CellRaz41, CellRaz42, CellRaz43, CellRaz50, CellRaz51, CellRaz52, CellRaz53},                          \
+   {CellPcut00, CellPcut01, CellPcut02, CellPcut03, CellPcut10, CellPcut11, CellPcut12, CellPcut13,                   \
+    CellPcut20, CellPcut21, CellPcut22, CellPcut23, CellPcut30, CellPcut31, CellPcut32, CellPcut33,                   \
+    CellPcut40, CellPcut41, CellPcut42, CellPcut43, CellPcut50, CellPcut51, CellPcut52, CellPcut53},                  \
+   {CellLmp00, CellLmp01, CellLmp02, CellLmp03, CellLmp10, CellLmp11, CellLmp12, CellLmp13,                           \
+    CellLmp20, CellLmp21, CellLmp22, CellLmp23, CellLmp30, CellLmp31, CellLmp32, CellLmp33,                           \
+    CellLmp40, CellLmp41, CellLmp42, CellLmp43, CellLmp50, CellLmp51, CellLmp52, CellLmp53}}
+enum { CELL_RFP, CELL_FUT, CELL_LMR, CELL_NMP, CELL_RAZ, CELL_PCUT, CELL_LMP };
+static constexpr int NCELLS = 24;   // 6 experts x 4 pawn classes (the loader keeps every expert below 6)
+static constexpr bool cell_tab_any(const int (&t)[7][NCELLS]) {
   for (int i = 0; i < 7; i++)
-    for (int c = 0; c < 32; c++)
+    for (int c = 0; c < NCELLS; c++)
       if (t[i][c]) return true;
   return false;
 }
 #ifdef TRIUMV_RELEASE
-static constexpr int c2_cell_tab[7][32] = C2_CELL_LIST;
-static constexpr bool g_cell_on = cell_tab_any(c2_cell_tab);
+static constexpr int cell_tab[7][NCELLS] = CELL_LIST;
+static constexpr bool g_cell_on = cell_tab_any(cell_tab);
 #else
-static int c2_cell_tab[7][32];
+static int cell_tab[7][NCELLS];
 static bool g_cell_on = false;
-static void c2_cells_refresh() {
-  const int t[7][32] = C2_CELL_LIST;
-  std::memcpy(c2_cell_tab, t, sizeof(c2_cell_tab));
-  g_cell_on = cell_tab_any(c2_cell_tab);
-  const int b[32] = {C2CellBand00, C2CellBand01, C2CellBand02, C2CellBand03, C2CellBand10, C2CellBand11,
-      C2CellBand12, C2CellBand13, C2CellBand20, C2CellBand21, C2CellBand22, C2CellBand23, C2CellBand30, C2CellBand31,
-      C2CellBand32, C2CellBand33, C2CellBand40, C2CellBand41, C2CellBand42, C2CellBand43, C2CellBand50, C2CellBand51,
-      C2CellBand52, C2CellBand53, C2CellBand60, C2CellBand61, C2CellBand62, C2CellBand63, C2CellBand70, C2CellBand71,
-      C2CellBand72, C2CellBand73};
-  for (int c = 0; c < 32; c++)
-    g_cell_band[c] = (unsigned char)std::clamp(b[c], 0, 3);
+static void cells_refresh() {
+  const int t[7][NCELLS] = CELL_LIST;
+  std::memcpy(cell_tab, t, sizeof(cell_tab));
+  g_cell_on = cell_tab_any(cell_tab);
 }
 #endif
-#undef C2_CELL_LIST
-// n.cell is computed only when an offset is set or C2Cells is on; otherwise it is 0 and every entry is 0 as well
-static inline int cell_off(int fam, const NodeState &n) { return g_cell_on ? c2_cell_tab[fam][n.cell] : 0; }
+#undef CELL_LIST
+// n.cell is computed only when an offset is set; otherwise it is 0 and every entry is 0 as well
+static inline int cell_off(int fam, const NodeState &n) { return g_cell_on ? cell_tab[fam][n.cell] : 0; }
 #ifndef TRIUMV_RELEASE
 static int  c2_tab[4][8];
 static bool g_c2_node = false, g_c2_red = false;
@@ -291,7 +277,7 @@ static void c2_tables_refresh() {
   g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
   g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
   c2_eval_push();
-  c2_cells_refresh();
+  cells_refresh();
 }
 #endif
 #undef C2_TAB_LIST
@@ -460,7 +446,7 @@ static inline int red_entry_v80(const ThreadData &td, const NodeFrame *f, const 
     r = gd_style == 1 ? r * 97 / 100 : gd_style == 2 ? r * 103 / 100 : r;
   if (f->tt_pv)
     r += LmrTtPvAdd;
-  return r + by_expert(n.expert, LmrExp0, LmrExp1, LmrExp2, LmrExp3) + cell_off(C2C_LMR, n);
+  return r + by_expert(n.expert, LmrExp0, LmrExp1, LmrExp2, LmrExp3) + cell_off(CELL_LMR, n);
 }
 
 static inline int red_final_v80(const ThreadData &td, const NodeFrame *f, const NodeState &n, int m, int r, bool tact,
@@ -643,9 +629,9 @@ static TRIUMV_SEARCH_CC int node_open(ThreadData &td, NodeFrame *f, NodeState &n
   f->stat_score = 0;
   f[2].cutoff_cnt = 0;
   // (n.signal: computed before the hash probe, see above.)
-  // per-band tables: piece band of Consilium, or with C2Cells the slot of the node's cell (01_params.inc)
-  n.cell = (C2Cells || g_cell_on) ? c2_cell(td) : 0;
-  n.expert = C2Cells ? g_cell_band[n.cell] : search_band(td);
+  // per-band tables: the piece band; the cell only when a Cell* offset is set (01_params.inc)
+  n.cell = g_cell_on ? node_cell(td) : 0;
+  n.expert = search_band(td);
   n.c2e = n.c2_own = 0;
   n.c2_asym = false;
   n.c2_pk = INT_MIN;
@@ -907,7 +893,7 @@ static TRIUMV_SEARCH_CC int eval_gates(ThreadData &td, NodeFrame *f, NodeState &
   int held = NO_VALUE;
   bool razor_on = false;
   if (!(AN && n.crystal)) {
-    const int razor = RazorMul * n.depth * n.depth + cell_off(C2C_RAZ, n) + (AN ? td.gd_razor : 0);
+    const int razor = RazorMul * n.depth * n.depth + cell_off(CELL_RAZ, n) + (AN ? td.gd_razor : 0);
     PL_SET(pl_razor, razor);
     held = reverse_futility<AN>(td, f, n);
     razor_on = held == NO_VALUE && !n.pv && n.eval < n.alpha - razor;
@@ -936,7 +922,7 @@ static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeS
   if (AN && td.gd_rfp_pct != 100)
     mult = mult * td.gd_rfp_pct / 100;
   mult -= RfpNoTTHit * !f->tt_hit;
-  mult += by_expert(n.expert, RfpExp0, RfpExp1, RfpExp2, RfpExp3) + cell_off(C2C_RFP, n);
+  mult += by_expert(n.expert, RfpExp0, RfpExp1, RfpExp2, RfpExp3) + cell_off(CELL_RFP, n);
   if (g_c2_node)   // C2 idea 1 (21/10/2026, agent A): the multiplier per Consilium Plebis expert. OFF by default; SPRT pending
     mult += c2_tab[C2T_RFP][n.c2e];
   const int lean = RfpImproving * n.improving + RfpOppWorse * n.opp_worse;   // the node's trend, per 1024 of mult
@@ -974,7 +960,7 @@ template <bool AN>
 static TRIUMV_SEARCH_CC int null_probe(ThreadData &td, NodeFrame *f, NodeState &n) {
   const int us = td.side;
   const bool pieces = td.occupancies[us] & ~td.bitboards[us == white ? P : p] & ~td.bitboards[us == white ? K : k];
-  int floor = n.beta - NmpDepthMul * n.depth - e_nmp_improving(td) * n.improving + NmpBase + cell_off(C2C_NMP, n);
+  int floor = n.beta - NmpDepthMul * n.depth - e_nmp_improving(td) * n.improving + NmpBase + cell_off(CELL_NMP, n);
   // C2 idea 1 (21/10/2026, agent A; OFF by default, SPRT pending): the floor per Consilium Plebis expert.
   if (g_c2_node)
     floor += c2_tab[C2T_NMP][n.c2e];
@@ -1071,7 +1057,7 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int capture_probe_search(Threa
 template <bool AN>
 __attribute__((always_inline)) static inline TRIUMV_SEARCH_CC int capture_probe(ThreadData &td, NodeFrame *f,
                                                                                 NodeState &n) {
-  const int cut_beta = n.beta + ProbCutMargin - ProbCutImproving * n.improving + cell_off(C2C_PCUT, n);
+  const int cut_beta = n.beta + ProbCutMargin - ProbCutImproving * n.improving + cell_off(CELL_PCUT, n);
   if (n.depth < ProbCutMinDepth || val_decided(n.beta) || (val_known(n.h.value) && n.h.value < cut_beta) ||
       n.root)   // no ProbCut at the root (AuditRootCuts, baked 26/11/2026; 01_params.inc)
     return NO_VALUE;
@@ -1175,7 +1161,7 @@ static bool quiet_gate(ThreadData &td, NodeFrame *f, NodeState &n, MoveQueue &q,
   int fut = f->static_eval + QuietFutDepth * red_depth + e_quiet_fut_alpha(td) * (f->static_eval > n.alpha) +
             QuietFutBase + (red_depth > 0 ? QuietFutQuad * red_depth * red_depth / 16 : 0) +
             (AN ? td.dz_fut : 0) +
-            by_expert(n.expert, FutExp0, FutExp1, FutExp2, FutExp3) + cell_off(C2C_FUT, n);
+            by_expert(n.expert, FutExp0, FutExp1, FutExp2, FutExp3) + cell_off(CELL_FUT, n);
   if (g_c2_node)   // C2 idea 1 (21/10/2026, agent A): the margin per Consilium Plebis expert. OFF by default; SPRT pending
     fut += c2_tab[C2T_FUT][n.c2e];
   PL_SET(pl_fut, fut - n.alpha);
@@ -1266,8 +1252,8 @@ template <bool AN>
 static void count_gate(ThreadData &td, NodeFrame *f, const NodeState &n, MoveQueue &q) {
   const long long lmp_16 = std::max(16LL * LmpBase + (long long)LmpLin * n.depth + (long long)LmpQuad * n.depth * n.depth, 0LL);
   int lmp_count = (int)((lmp_16 * (n.improving ? 1024 : LmpNotImp)) >> 14);
-  {   // the C2Cells offset of the node's cell, /1024
-    const int lx = cell_off(C2C_LMP, n);
+  {   // the offset of the node's cell (CellLmp), /1024
+    const int lx = cell_off(CELL_LMP, n);
     if (lx)
       lmp_count = lmp_count * (1024 + lx) / 1024;
   }

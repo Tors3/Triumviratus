@@ -291,6 +291,11 @@ rooks when their side has a queen and other pieces. The offsets, their options a
 them are removed, and every build reads one table of piece values. The release already read its constant tables with
 the offsets at 0, so the tree and the speed of the release are unchanged (bench 269934).
 
+The cells, the expert of the side to move times a pawn-structure class (few pawns, closed, a passed pawn, normal),
+carry offsets for seven pruning and reduction rules. They are renamed `Cell` and cut to the six experts of Lex
+Hortensia, 24 cells and 168 offsets, all 0. The switch `C2Cells`, which made the per-band tables read a slot chosen by
+the cell through a map built from the routing of Consilium Plebis, is removed with its map. Bench unchanged.
+
 ## 3. Correctness fixes of the 25 November 2026 audit
 
 A code audit of dev 223220b (search, quiescence, histories, move ordering, hash table, the network's incremental state,

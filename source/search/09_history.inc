@@ -233,11 +233,11 @@ static inline int c2_expert(const ThreadData &td, int c) {
     return (S.st[S.size - 1].dp.phase >> (4 * c)) & 15;
   return nn_router_table()[c2_sig_of(td, c) * 54 + c2_sig_of(td, c ^ 1)];
 }
-// C2Cells (26/10/2026, OFF; 01_params.inc): the cell of the node, C2 expert of the side to move (C2ExpSide as for the
-// C2 tables) x pawn-structure class, and the slot of the four-entry per-band tables each cell reads.
+// Cells (26/10/2026; offsets Cell* in 01_params.inc): the cell of the node, expert of the side to move (C2ExpSide as for
+// the C2 tables) x pawn-structure class, 24 cells.
 // Pawn class, side-independent, in this order: 0 few pawns (<= 6 in total), 1 closed (>= 3 rams: a white pawn with a
 // black pawn right in front), 2 a passed pawn on either side, 3 normal. Squares a8 = 0: north is -8, south +8.
-static inline int c2_pawn_class(const ThreadData &td) {
+static inline int pawn_class(const ThreadData &td) {
   const U64 wp = td.bitboards[P], bp = td.bitboards[p];
   if (count_bits(wp | bp) <= 6)
     return 0;
@@ -250,17 +250,9 @@ static inline int c2_pawn_class(const ThreadData &td) {
   n |= n >> 8, n |= n >> 16, n |= n >> 32;
   return ((wp & ~s) | (bp & ~n)) ? 2 : 3;
 }
-#ifdef TRIUMV_RELEASE
-static constexpr unsigned char g_cell_band[32] = {
-    C2CellBand00, C2CellBand01, C2CellBand02, C2CellBand03, C2CellBand10, C2CellBand11, C2CellBand12, C2CellBand13,
-    C2CellBand20, C2CellBand21, C2CellBand22, C2CellBand23, C2CellBand30, C2CellBand31, C2CellBand32, C2CellBand33,
-    C2CellBand40, C2CellBand41, C2CellBand42, C2CellBand43, C2CellBand50, C2CellBand51, C2CellBand52, C2CellBand53,
-    C2CellBand60, C2CellBand61, C2CellBand62, C2CellBand63, C2CellBand70, C2CellBand71, C2CellBand72, C2CellBand73};
-#else
-static unsigned char g_cell_band[32];   // filled by c2_tables_refresh (13_search.inc) at start and at every setoption
-#endif
-static inline int c2_cell(const ThreadData &td) {
-  return (c2_expert(td, C2ExpSide ? td.side ^ 1 : td.side) & 7) * 4 + c2_pawn_class(td);
+// The expert is below 6 (the loader checks every router value), so the cell is below 24.
+static inline int node_cell(const ThreadData &td) {
+  return c2_expert(td, C2ExpSide ? td.side ^ 1 : td.side) * 4 + pawn_class(td);
 }
 // Did the move just made (top state of the stack) change the expert of either perspective?
 static inline bool c2_last_switched(const ThreadData &td) {
@@ -340,11 +332,9 @@ static inline U64 c2_pawn_salt(const ThreadData &td) {
 // 6, PkHistW, was a quiet-move history [piece][to] keyed by the signs of the most variable pawn-king outputs against
 // their medians, a coarser key than the exact pawn structure; it was level with Lex Hortensia at 1024 and at 2048.)
 
-// Slot of the four-entry per-band tables for this node: the piece band of Consilium (net_phase), or with C2Cells the
-// slot of the node's cell (C2CellBand). Every per-band lookup of the search goes through here.
+// Slot of the four-entry per-band tables for this node: the piece band (net_phase). Every per-band lookup of the
+// search goes through here (the cell form C2Cells was removed on 14/12/2026).
 static inline int search_band(const ThreadData &td) {
-  if (C2Cells)
-    return g_cell_band[c2_cell(td)];
   return net_phase(count_bits(td.occupancies[both]));
 }
 
@@ -521,13 +511,9 @@ static inline U64 corr_phase_key(const ThreadData &td) {
     return c2_corr_salt(td);
   if (!CorrPhase)   // CorrPhase 0 (re-exposed 29/11/2026 for its reconfirmation): one table for every band, no salt
     return 0;
-  // C2Cells 1: the key of the cell's slot (four keys, as with the piece bands: a piece count inside that band selects it
-  // from the same table); 2: one key per cell (32). 26/10: with 2 the tables lost -21.3 +- 16.8 over 458 games at 60k
-  // nodes (each cell's corrections learn from an eighth of the data), stopped for the test of 1.
-  static constexpr int slot_count[4] = {2, 12, 20, 30};
-  const U64 k = C2Cells >= 2 ? (U64)(c2_cell(td) + 1) * 0x9E3779B97F4A7C15ULL
-              : corr_phase_keys_by_count[C2Cells ? slot_count[search_band(td)] : count_bits(td.occupancies[both])];
-  return k;
+  // (C2Cells, removed on 14/12/2026, keyed these tables by the cell's slot or by the cell; one key per cell lost
+  // -21.3 +- 16.8 over 458 games at 60k nodes on Consilium Plebis.)
+  return corr_phase_keys_by_count[count_bits(td.occupancies[both])];
 }
 
 static int corr_signal(const ThreadData &td, const NodeFrame *f) {
