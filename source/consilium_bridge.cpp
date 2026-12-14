@@ -820,8 +820,8 @@ void nn_prefetch_move(const unsigned long long* bb, int phase, int pc, int from,
 }
 
 // NumaSpread (03/11/2026): the thread's handle (accumulators, king, pawn and pawn-king caches) moved to the memory of
-// `node`, the node the calling thread now runs on; the same contents, so the same values. The one pointer into the
-// handle (pkLast) is moved with it. Windows asks for memory of the node; Linux places a page on the node of the thread
+// `node`, the node the calling thread now runs on; the same contents, so the same values (the handle holds no pointer
+// into itself since PkStale was retired on 13/12/2026). Windows asks for memory of the node; Linux places a page on the node of the thread
 // that first writes it, so the calling thread (already bound to `node`) allocates and copies.
 void nn_pos_rehome(void* handle, int node) {
 #if defined(_WIN32) || defined(__linux__)
@@ -850,9 +850,6 @@ void nn_pos_rehome(void* handle, int node) {
     cn::Handle* old = p->h;
     cn::Handle* h   = static_cast<cn::Handle*>(mem);
     std::memcpy(static_cast<void*>(h), old, sz);
-    if (h->pkLast)
-        h->pkLast = reinterpret_cast<const std::int32_t*>(reinterpret_cast<const char*>(h->pkLast)
-                                                          - reinterpret_cast<const char*>(old) + reinterpret_cast<const char*>(h));
     p->h = h;
     large_pages_free(old);
 #else
@@ -898,7 +895,6 @@ void nn_bind_node_net(int node) {
 #endif
 }
 
-void nn_set_pk_stale(void* handle, int on) { static_cast<CnPos*>(handle)->h->pkStale = on; }
 
 NN_EVAL_CC int nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
                            int side_white, int rule50, int* last_disagree) {   // System V: see the header

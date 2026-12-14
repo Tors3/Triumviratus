@@ -272,7 +272,20 @@ the pawn-king levers were given generic names (`PkStale`, `PkRed`, `PkVol`, `PkO
 tested, a quiet history keyed by the signs of the pawn-king outputs (`PkHistW`), was level in self-play at two
 weights and is removed with its table and its options. The second, an ordering term for quiet pawn and king moves
 from the change they make to the pawn-king contribution (`PkOrder`), lost clearly in self-play and is removed; with
-it the quiet scores of the vector builds no longer need the scalar fallback. Bench unchanged (269934).
+it the quiet scores of the vector builds no longer need the scalar fallback. `PkStale`, which at shallow nodes
+reused the last pawn-king outputs instead of computing them, had been closed as neutral in October; with Lex
+Hortensia the subnetwork runs only in near-pawn endgames, so it is removed without a new test. Bench unchanged
+(269934). A smaller reduction for pawn and king moves that change the pawn-king contribution (`PkVol`) was level in
+self-play at a short and at a longer time control, and lost at a larger value; its signed form (`PkRed`), alone on
+Consilium Plebis and together with `PkVol` here, also lost. Both stay in the code, off, with their bound `PkScale`,
+for a later joint tuning.
+
+The per-expert offsets of the piece values (`C2Val`, a value per piece type for each expert, added to the base
+values that the exchange evaluation, the futility margins and the capture order read) are renamed `ExpVal` and cut to
+the six experts of Lex Hortensia. Its router reads only the opponent's non-pawn material, so a piece's expert is set by
+its owner's pieces (none or a lone minor, a lone rook, minors with at most one rook, a lone queen, two rooks, a queen
+with other pieces); the 10 offsets for a piece its owner cannot hold in that band are dropped, which leaves 20. They
+are all 0, so the tree is unchanged.
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 

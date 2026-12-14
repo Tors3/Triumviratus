@@ -810,8 +810,6 @@ static TRIUMV_SEARCH_CC void node_evaluate(ThreadData &td, NodeFrame *f, NodeSta
     n.eval_raw = n.h.hit ? n.h.eval_raw : tt_eval_none;
   } else {
     td.nn_disagree = -1;   // written by nn_pos_eval (consilium_bridge.h) only when the network evaluates
-    if (PkStale)   // shallow node: a pawn-king miss reuses the last outputs (01_params.inc)
-      nn_set_pk_stale(td.nnpos, n.depth <= PkStale);
     const int plain = node_eval(td, n.h, n.eval_raw);
     n.eval_plain = plain;
     n.disagree = td.nn_disagree;   // -1 when node_eval took the evaluation from the hash

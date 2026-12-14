@@ -86,15 +86,15 @@ extern int  g_see_pinned;      // SeePinned (copy of the search parameter, 01_pa
 #endif
 
 // PIECE VALUES (28/10/2026, author: "one value per piece per expert, replacing the inherited values everywhere").
-// One definition for the whole engine: value(piece) = SeeVal<type> + C2Val<type><expert>, every type with an offset
-// per expert, pawns included (kings: 20000 in the exchange evaluation, 0 as material). Consilium Plebis routes each
-// perspective to an expert by the OPPONENT's non-pawn material (e0 at most a minor, e1 a lone rook, e2 two minors or
-// rook + minor, e3 a lone queen, e4 10-13, e5 14-18, e6 19-25, e7 26-31 points), so a piece is valued by the expert
-// that reads its OWNER's material: White's pieces take the Black perspective's expert, Black's the White one's.
+// One definition for the whole engine: value(piece) = SeeVal<type> + ExpVal<type><expert>, every type with an offset
+// per expert, pawns included (kings: 20000 in the exchange evaluation, 0 as material). The network routes each
+// perspective to one of its 6 experts by the non-pawn material of both sides (the routing table of the file, checked
+// below 6 at load); a piece is valued by the expert of the opposite perspective, the one that reads its OWNER's
+// material as the opponent's: White's pieces take the Black perspective's expert, Black's the White one's.
 // The exchange evaluation, the capture and quiescence futility, the capture order, the threat terms of the quiet
 // order, the material thresholds and the stat score of a capture all read this table (piece_values_mat for the
-// search, see_values here); unit_value of the search is gone. With every offset at 0 the values are the old table
-// 208/781/825/1276/2538 and the tree is the old one. The offsets come from the network: match_moe/piece_values.
+// search, see_values here). With every offset at 0 the values are the old table 208/781/825/1276/2538 and the tree
+// is the old one.
 // The tables (SEE values, material values, offsets; 16 piece codes each) live in the thread and are rebuilt only when
 // the expert pair changes: the pair is one byte on the network's stack (dp.phase, written by the make), so the check
 // per call is one load and one compare; at the root of a search (one state) the pair is read from the board.
@@ -102,9 +102,9 @@ extern int  g_see_pinned;      // SeePinned (copy of the search parameter, 01_pa
 // Least valuable attacker: the swap list keeps taking the attackers by kind (pawn, knight, bishop, rook, queen) even
 // where the offsets would reorder two kinds; the values only change the balance of the exchange.
 #ifdef TRIUMV_RELEASE
-static constexpr const int (&g_c2_val_off)[5][8] = see_val_offsets;   // C2ValP..C2ValQ (static_assert in 01_params.inc)
+static constexpr const int (&g_exp_val_off)[5][6] = see_val_offsets;   // ExpValP..ExpValQ (static_assert in 01_params.inc)
 #else
-extern int g_c2_val_off[5][8];                     // copies of C2Val*, synced at setoption
+extern int g_exp_val_off[5][6];                    // copies of ExpVal*, synced at setoption
 #endif
 
 // Expert pair of the thread's position, White | Black << 4 (the same byte as c2_experts_td, 06_nndirty.inc).
@@ -124,7 +124,7 @@ static void c2_see_rebuild(const ThreadData& td, int pair) {
     const int e_of_owner[2] = {(pair >> 4) & 7, pair & 7};   // White's pieces: Black's expert; Black's: White's
     for (int c = 0; c < 2; c++)
         for (int t = 0; t < 6; t++) {
-            const int off = t <= Q ? g_c2_val_off[t][e_of_owner[c]] : 0;
+            const int off = t <= Q ? g_exp_val_off[t][e_of_owner[c]] : 0;
             td.c2_see_off[6 * c + t] = off;
             td.c2_see_val[6 * c + t] = g_see_val[6 * c + t] + off;
             td.mat_val[6 * c + t] = t == K ? 0 : g_see_val[6 * c + t] + off;
@@ -149,7 +149,7 @@ static inline void c2_see_sync(const ThreadData& td) {
 #ifdef TRIUMV_RELEASE
 static constexpr bool see_offsets_all_zero() {
     for (int t = 0; t < 5; t++)
-        for (int e = 0; e < 8; e++)
+        for (int e = 0; e < 6; e++)
             if (see_val_offsets[t][e]) return false;
     return true;
 }

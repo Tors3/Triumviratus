@@ -572,8 +572,6 @@ __attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, No
     best = w.fut_base = -infinity;
   } else {
     // (signal: computed before the hash probe, see above.)
-    if (PkStale)   // quiescence: a pawn-king miss reuses the last outputs (01_params.inc)
-      nn_set_pk_stale(td.nnpos, 1);
     const int plain = node_eval(td, h, eval_raw);
     f->static_eval = best = corrected_eval(plain, signal);
     // A hash bound on the right side is a better estimate than the evaluation.

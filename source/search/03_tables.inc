@@ -263,8 +263,7 @@ void search_clear() {
     thread_stats_reset(td);
     // 21/10/2026: the pawn-king cache restarts with each game too. It holds exact outputs, so no evaluation changes,
     // but the options that read it on hits only (CorrPkW with CorrPkCompute 0 and PkHistW, both retired) depended on
-    // what the previous searches had left in it: a second bench in the same process gave another count. PkStale, which
-    // reuses the last lookup on a miss, depends on it the same way.
+    // what the previous searches had left in it: a second bench in the same process gave another count.
     nn_pk_cache_clear(td.nnpos);
   }
   shared_stats_alloc(num_threads);   // PawnHistLog set since the last game: the pawn rows take the new size here

@@ -2164,21 +2164,17 @@ const std::int32_t* pawn_king(const Net& net, Handle& h, const Board& b) {
     if (h.pkNet != net.contentHash) {
         std::memset(static_cast<void*>(h.pkc), 0, sizeof(h.pkc));
         h.pkNet = net.contentHash;
-        h.pkLast = nullptr;
     }
     const u64           wp = b.bb[PAWN], bp = b.bb[PAWN + 6];
     const std::uint32_t kk = pk_kings(b);
     PkEntry&            e  = h.pkc[pk_index(b)];
     if (e.kk == kk && e.wp == wp && e.bp == bp) {
         CN_PK_COUNT(hit);
-        h.pkLast = e.out;
         return e.out;
     }
-    // PkStale (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search): at
-    // shallow nodes a miss returns the outputs of the last lookup (usually the parent's structure, one pawn or king
-    // move away) and stores nothing. The subnetwork costs ~2% of the time (0.32 misses per evaluation, ~220 ticks).
-    if (h.pkStale && h.pkLast)
-        return h.pkLast;
+    // (PkStale, 27/10/2026: at shallow nodes a miss returned the outputs of the last lookup instead of computing them.
+    // Closed neutral on 29/10/2026 and retired on 13/12/2026: with the PkGate the subnetwork runs only in near-pawn
+    // endgames, so there was little left to save.)
     // Tried 27/10/2026 and discarded: the hidden sums of a miss started from those of the last miss with the same side
     // to move (only the changed rows added/removed; same values). xperf, PGO det, ep486, 4 rounds: middlegame 4710 vs
     // 4707 cycles/node, endgames 4480 vs 4475 (-0.2% instructions, +1-2% mispredicted branches): neutral. A cache of
@@ -2188,7 +2184,6 @@ const std::int32_t* pawn_king(const Net& net, Handle& h, const Board& b) {
     e.wp = wp;
     e.bp = bp;
     e.kk = kk;
-    h.pkLast = e.out;
     return e.out;
 }
 

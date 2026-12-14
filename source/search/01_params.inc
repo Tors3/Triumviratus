@@ -392,15 +392,9 @@
   P(C2HoldDepth, 0, 0, 16)                                                                                \
   P(C2HoldQs, 0, 0, 1)                                                                                    \
   P(C2HoldDist, 1, 1, 7)                                                                                  \
-  /* PkStale D (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search; OFF  */ \
-  /* at 0): at nodes of depth <= D and in quiescence a pawn-king cache miss reuses the outputs of the thread's last   */ \
-  /* lookup instead of computing them (consilium/cn.cpp pawn_king). Saves up to ~2% of the time; the evaluation       */ \
-  /* differs only after a pawn or king move that the cache has not seen.                                             */ \
-  /* 4 vs 0, ep486 (27/10): +1.94 +- 3.37 / 10,012 g, 10+0.1 noHT, stopped at 10k (s0 +1.2, s1 +2.7): not shown.     */ \
-  /* 29/10/2026, final net, base 273963: speed -2.50% / -0.87% cycles per node (mg / eg); 4+0.04 noHT +0.82 +- 3.73  */ \
-  /* / 8,924 g; fixed 80k nodes +2.31 +- 6.44 / 2,854 g; fixed 10k nodes -1.62 +- 6.46 / 4,714 g. CLOSED NEUTRAL by   */ \
-  /* the author (at long time controls neither the error nor the speed is visible): stays 0, no SPSA.               */ \
-  P(PkStale, 0, 0, 16)                                                                                  \
+  /* (PkStale, 27/10/2026, the author's idea of 25/10: at shallow nodes and in quiescence a pawn-king cache miss      */ \
+  /* reused the outputs of the last lookup. Closed neutral on 29/10/2026, retired on 13/12/2026: with the PkGate the */ \
+  /* subnetwork runs only in near-pawn endgames.)                                                                   */ \
   /* PawnHistLog (29/10/2026, speed idea for an SPRT): log2 of the pawn-history rows per thread slot. 13 = the 8192 rows */ \
   /* of before (12.6 MB with one thread); smaller tables keep more of the rows the quiet score reads in cache, at the   */ \
   /* price of more pawn structures sharing a row. Takes effect at the next new game (search_clear reallocates).       */ \
@@ -985,31 +979,24 @@
   P(QsFhMix, 441, 0, 1024)                                                                                 \
   P(QsStandMix, 462, 0, 1024)                                                                              \
   /* PIECE VALUES (28/10/2026, author: one value per piece per expert, replacing the inherited values everywhere;  */ \
-  /*  see.cpp): value = SeeVal<type> + C2Val<type><expert>, the expert that reads the owner's material. One table   */ \
+  /*  see.cpp): value = SeeVal<type> + ExpVal<type><expert>, the expert that reads the owner's material. One table  */ \
   /*  for the exchange evaluation, the futility and quiescence margins, the capture order, the threat terms, the    */ \
-  /*  material thresholds and the stat score of a capture (unit_value of the search is gone). Bases at the old     */ \
-  /*  table 208/781/825/1276/2538 (inherited values) and offsets at 0 = the old tree. The C2SeeReg switch (offsets   */ \
-  /*  in some places only) was removed: partial form +0.56 +- 5.19 over 4,352 games at 8+0.08 HT, neutral.          */ \
-  /*  BAKED 28/10/2026: the knight, bishop, rook and queen offsets measured on the final network (removal of every   */ \
-  /*  piece of 8,000 positions, match_moe/piece_values/REPORT_ALL_Plebis_finale.md), +0.35 +- 2.04 over 30,104 games */ \
-  /*  at 4+0.04 noHT on [-1, 2] (author's rule: H1 or positive at 30,000). Pawn offsets and pawn structure (below)  */ \
-  /*  on the new base: H0, -8.00 +- 4.06 over 7,688 games at the same conditions; they stay 0.                    */ \
-  /*  UNBAKED 28/10/2026 (author, for the pre-release): 8.1 vs 8.0 at 30+0.3 gave +10.7 +- 8.0 over 1,756 games   */ \
-  /*  with the offsets against +20.8 +- 9.4 for the 26-27/10 build without them; measured only at 4+0.04, so all  */ \
-  /*  offsets back to 0 (bench 219346). The measured vector stays as an SPSA start: N -182 0 -56 166 -5 10 27 11, */ \
-  /*  B -159 0 -72 243 -1 20 17 24, R 0 55 -21 0 57 26 -17 -28, Q 0 0 0 600 -120 -193 -43 46 (experts 0..7).        */ \
+  /*  material thresholds and the stat score of a capture. Bases at the old table 208/781/825/1276/2538 and offsets  */ \
+  /*  at 0 = the old tree. History: on Consilium Plebis the offsets measured from the network were baked at 4+0.04  */ \
+  /*  and unbaked for the pre-release of 28/10 (weaker at 30+0.3). 14/12/2026: renamed from C2Val, one column per    */ \
+  /*  expert of Lex Hortensia (6, was 8), all 0; the Plebis vector does not apply to these experts. The router of    */ \
+  /*  Lex reads only the opponent's non-pawn material, so the expert of a piece is set by its owner's pieces:        */ \
+  /*  0 none or a lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook    */ \
+  /*  with three or four minors, 5 a queen with other pieces. A type its owner cannot hold in that band has no      */ \
+  /*  option (R0 Q0, N1 B1 Q1, Q2, N3 B3 R3, Q4: offset 0 in the tables below).                                    */ \
   P(SeeValP, 208, 100, 400) P(SeeValN, 781, 500, 1100) P(SeeValB, 825, 500, 1100)                          \
   P(SeeValR, 1276, 900, 1800) P(SeeValQ, 2538, 1800, 3400)                                                 \
-  P(C2ValP0, 0, -150, 150) P(C2ValP1, 0, -150, 150) P(C2ValP2, 0, -150, 150) P(C2ValP3, 0, -150, 150)      \
-  P(C2ValP4, 0, -150, 150) P(C2ValP5, 0, -150, 150) P(C2ValP6, 0, -150, 150) P(C2ValP7, 0, -150, 150)      \
-  P(C2ValN0, 0, -300, 300) P(C2ValN1, 0, -300, 300) P(C2ValN2, 0, -300, 300) P(C2ValN3, 0, -300, 300)      \
-  P(C2ValN4, 0, -300, 300) P(C2ValN5, 0, -300, 300) P(C2ValN6, 0, -300, 300) P(C2ValN7, 0, -300, 300)      \
-  P(C2ValB0, 0, -300, 300) P(C2ValB1, 0, -300, 300) P(C2ValB2, 0, -300, 300) P(C2ValB3, 0, -300, 300)      \
-  P(C2ValB4, 0, -300, 300) P(C2ValB5, 0, -300, 300) P(C2ValB6, 0, -300, 300) P(C2ValB7, 0, -300, 300)      \
-  P(C2ValR0, 0, -400, 400) P(C2ValR1, 0, -400, 400) P(C2ValR2, 0, -400, 400) P(C2ValR3, 0, -400, 400)      \
-  P(C2ValR4, 0, -400, 400) P(C2ValR5, 0, -400, 400) P(C2ValR6, 0, -400, 400) P(C2ValR7, 0, -400, 400)      \
-  P(C2ValQ0, 0, -800, 800) P(C2ValQ1, 0, -800, 800) P(C2ValQ2, 0, -800, 800) P(C2ValQ3, 0, -800, 800)      \
-  P(C2ValQ4, 0, -800, 800) P(C2ValQ5, 0, -800, 800) P(C2ValQ6, 0, -800, 800) P(C2ValQ7, 0, -800, 800)      \
+  P(ExpValP0, 0, -150, 150) P(ExpValP1, 0, -150, 150) P(ExpValP2, 0, -150, 150)                            \
+  P(ExpValP3, 0, -150, 150) P(ExpValP4, 0, -150, 150) P(ExpValP5, 0, -150, 150)                            \
+  P(ExpValN0, 0, -300, 300) P(ExpValN2, 0, -300, 300) P(ExpValN4, 0, -300, 300) P(ExpValN5, 0, -300, 300)  \
+  P(ExpValB0, 0, -300, 300) P(ExpValB2, 0, -300, 300) P(ExpValB4, 0, -300, 300) P(ExpValB5, 0, -300, 300)  \
+  P(ExpValR1, 0, -400, 400) P(ExpValR2, 0, -400, 400) P(ExpValR4, 0, -400, 400) P(ExpValR5, 0, -400, 400)  \
+  P(ExpValQ3, 0, -800, 800) P(ExpValQ5, 0, -800, 800)                                                      \
   /* C2 search ideas (21/10/2026, agent A): search levers that read what only Consilium Plebis gives (the expert of each */ \
   /*  perspective from the routing table of the net, the per-move expert change written by the make, the pawn-king   */ \
   /*  subnetwork). Code under TRIUMV_C2 in 09_history, 11_queue, 12_quiesce, 13_search: in other builds the options */ \
@@ -1727,43 +1714,43 @@ bool      g_tt_move_keep  = true; // without a new move the old one is kept
 // setoption arrived, and the SEE stayed off: bench 222624 instead of 507070).
 int       g_see_pinned    = SeePinned;            // copy of SeePinned for see.cpp (see td_see_ge)
 bool      g_see_fix       = true;
-// --- C2 piece values (agent SEE) --- (21/10/2026): copies for see.cpp, from the parameter defaults, synced at setoption.
+// --- Piece values (21/10/2026): copies for see.cpp, from the parameter defaults, synced at setoption.
 int       g_see_val[12]   = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
                              SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
-int       g_c2_val_off[5][8] = {
-    {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-    {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-    {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-    {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-    {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
+int       g_exp_val_off[5][6] = {
+    {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
+    {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
+    {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
+    {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
+    {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
 static void see_values_sync() {
   const int v[6] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
   for (int i = 0; i < 6; i++)
     g_see_val[i] = g_see_val[i + 6] = v[i];
-  const int off[5][8] = {
-      {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-      {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-      {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-      {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-      {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
-  std::memcpy(g_c2_val_off, off, sizeof(off));
+  const int off[5][6] = {
+      {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
+      {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
+      {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
+      {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
+      {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
+  std::memcpy(g_exp_val_off, off, sizeof(off));
 }
 #else
 // Release (06/10/2026): this copy is a constant in see.cpp; it must match the parameter's default.
 static_assert(SeePinned == 1, "see.cpp congela g_see_pinned = 1 nella release");
-// --- C2 piece values (agent SEE) --- (21/10/2026): see.cpp reads see_piece_values (see.h) and no regime table.
+// --- Piece values (21/10/2026): see.cpp reads see_piece_values and see_val_offsets (see.h).
 static_assert(SeeValP == see_piece_values[P] && SeeValN == see_piece_values[N] && SeeValB == see_piece_values[B] &&
                   SeeValR == see_piece_values[R] && SeeValQ == see_piece_values[Q],
               "see.cpp freezes the SEE piece values in the release");
 static_assert([] {
-  const int off[5][8] = {
-      {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-      {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-      {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-      {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-      {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
+  const int off[5][6] = {
+      {ExpValP0, ExpValP1, ExpValP2, ExpValP3, ExpValP4, ExpValP5},
+      {ExpValN0, 0, ExpValN2, 0, ExpValN4, ExpValN5},
+      {ExpValB0, 0, ExpValB2, 0, ExpValB4, ExpValB5},
+      {0, ExpValR1, ExpValR2, 0, ExpValR4, ExpValR5},
+      {0, 0, 0, ExpValQ3, 0, ExpValQ5}};
   for (int t = 0; t < 5; t++)
-    for (int e = 0; e < 8; e++)
+    for (int e = 0; e < 6; e++)
       if (off[t][e] != see_val_offsets[t][e]) return false;
   return true;
 }(), "see.h freezes the per-expert piece-value offsets in the release");
@@ -1855,7 +1842,7 @@ bool set_search_param(const char* name, int value) {
     g_tt_keep_margin = TtKeepMargin;
     g_tt_keep_pv = TtKeepPv;
     g_tt_age_weight = TtAgeWeight;
-    see_values_sync();   // piece values: SeeVal* and C2Val*
+    see_values_sync();   // piece values: SeeVal* and ExpVal*
     param_tables_refresh();
   };
 #define TP_SET(pname, def, lo, hi)                                                                         \
