@@ -1206,18 +1206,20 @@
   P(EgScaleOcb, 100, 20, 120)            /* K + pawns + one bishop each, opposite colours                         */ \
   P(EgScaleRook, 100, 20, 120)           /* K + pawns + rooks only, both sides with a rook                        */ \
   P(EgScaleWing, 100, 20, 120)           /* pawns on one wing only (none on files a-c or none on f-h), otherwise  */ \
-  /* CELLS (26/10/2026, ours, offsets at 0): cell = expert of the side to move (C2ExpSide) x pawn-structure class:   */ \
-  /*  0 few pawns (<= 6 in total), 1 closed (>= 3 rams), 2 a passed pawn on either side, 3 normal (09_history.inc,  */ \
-  /*  pawn_class). With Lex Hortensia the expert of the side to move is set by the opponent's pieces: 0 none or a   */ \
+  /* CELLS (26/10/2026, ours): cell = expert of the side to move (C2ExpSide) x pawn-structure class:               */ \
+  /*  0 few pawns (<= 6 in total), 1 closed (>= 3 rams), 2 a passed pawn on either side, 3 normal (09_history.inc, */ \
+  /*  pawn_class). With Lex Hortensia the expert of the side to move is set by the opponent's pieces: 0 none or a  */ \
   /*  lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook with three  */ \
-  /*  or four minors, 5 a queen with other pieces; 24 cells. Offsets per cell, Cell<family><e><p>, added to the     */ \
+  /*  or four minors, 5 a queen with other pieces; 24 cells. Offsets per cell, Cell<family><e><p>, added to the    */ \
   /*  piece-band tables: reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring,    */ \
   /*  ProbCut margin and move count (/1024). All 0 = the identical tree (the node does not compute its cell).      */ \
   /*  History: C2Regime (the per-band tables chosen by the expert alone, -5.0 +- 6.1 / 3,476 at 60k nodes) and     */ \
-  /*  C2Cells (the same tables chosen by the cell through a map C2CellBand; with corrections keyed by cell          */ \
-  /*  -21.3 +- 16.8 / 458; the slots alone were never measured) were closed on Consilium Plebis. On 14/12/2026 the   */ \
-  /*  switch C2Cells and its map, built from the Plebis routing, were removed, the offsets renamed from C2c and cut  */ \
-  /*  to the six experts of Lex Hortensia (were 8).                                                                  */ \
+  /*  C2Cells (the same tables chosen by the cell through a map C2CellBand; with corrections keyed by cell         */ \
+  /*  -21.3 +- 16.8 / 458; the slots alone were never measured) were closed on Consilium Plebis. On 14/12/2026 the */ \
+  /*  switch C2Cells and its map, built from the Plebis routing, were removed, the offsets renamed from C2c, cut   */ \
+  /*  to the six experts of Lex Hortensia (were 8). On 15/12/2026 the null-move floor +60 in the cells few pawns x */ \
+  /*  experts 0-2 (CellNmp00/10/20; fewer null moves where zugzwang is likely) was adopted at +0.67 +- 1.42 over   */ \
+  /*  16,492 games on 12-18 men endgames without adjudication, both sockets above 0: the node computes its cell.   */ \
   P(CellRfp00, 0, -40, 40) P(CellRfp01, 0, -40, 40) P(CellRfp02, 0, -40, 40) P(CellRfp03, 0, -40, 40)                 \
   P(CellRfp10, 0, -40, 40) P(CellRfp11, 0, -40, 40) P(CellRfp12, 0, -40, 40) P(CellRfp13, 0, -40, 40)                 \
   P(CellRfp20, 0, -40, 40) P(CellRfp21, 0, -40, 40) P(CellRfp22, 0, -40, 40) P(CellRfp23, 0, -40, 40)                 \
@@ -1236,9 +1238,9 @@
   P(CellLmr30, 0, -1536, 1536) P(CellLmr31, 0, -1536, 1536) P(CellLmr32, 0, -1536, 1536) P(CellLmr33, 0, -1536, 1536) \
   P(CellLmr40, 0, -1536, 1536) P(CellLmr41, 0, -1536, 1536) P(CellLmr42, 0, -1536, 1536) P(CellLmr43, 0, -1536, 1536) \
   P(CellLmr50, 0, -1536, 1536) P(CellLmr51, 0, -1536, 1536) P(CellLmr52, 0, -1536, 1536) P(CellLmr53, 0, -1536, 1536) \
-  P(CellNmp00, 0, -200, 200) P(CellNmp01, 0, -200, 200) P(CellNmp02, 0, -200, 200) P(CellNmp03, 0, -200, 200)         \
-  P(CellNmp10, 0, -200, 200) P(CellNmp11, 0, -200, 200) P(CellNmp12, 0, -200, 200) P(CellNmp13, 0, -200, 200)         \
-  P(CellNmp20, 0, -200, 200) P(CellNmp21, 0, -200, 200) P(CellNmp22, 0, -200, 200) P(CellNmp23, 0, -200, 200)         \
+  P(CellNmp00, 60, -200, 200) P(CellNmp01, 0, -200, 200) P(CellNmp02, 0, -200, 200) P(CellNmp03, 0, -200, 200)        \
+  P(CellNmp10, 60, -200, 200) P(CellNmp11, 0, -200, 200) P(CellNmp12, 0, -200, 200) P(CellNmp13, 0, -200, 200)        \
+  P(CellNmp20, 60, -200, 200) P(CellNmp21, 0, -200, 200) P(CellNmp22, 0, -200, 200) P(CellNmp23, 0, -200, 200)        \
   P(CellNmp30, 0, -200, 200) P(CellNmp31, 0, -200, 200) P(CellNmp32, 0, -200, 200) P(CellNmp33, 0, -200, 200)         \
   P(CellNmp40, 0, -200, 200) P(CellNmp41, 0, -200, 200) P(CellNmp42, 0, -200, 200) P(CellNmp43, 0, -200, 200)         \
   P(CellNmp50, 0, -200, 200) P(CellNmp51, 0, -200, 200) P(CellNmp52, 0, -200, 200) P(CellNmp53, 0, -200, 200)         \

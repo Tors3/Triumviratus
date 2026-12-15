@@ -295,6 +295,11 @@ The cells, the expert of the side to move times a pawn-structure class (few pawn
 carry offsets for seven pruning and reduction rules. They are renamed `Cell` and cut to the six experts of Lex
 Hortensia, 24 cells and 168 offsets, all 0. The switch `C2Cells`, which made the per-band tables read a slot chosen by
 the cell through a map built from the routing of Consilium Plebis, is removed with its map. Bench unchanged.
+Four self-play tests of reasoned offsets followed. A smaller late-move reduction in endgames with few pawns lost; a
+larger one in closed positions and a wider reverse-futility margin with a passed pawn on the board were neutral. A
+higher null-move floor in endgames with few pawns, when the opponent holds at most minors and one rook, came out
+slightly above zero on both sockets of the endgame test and is adopted (`CellNmp00`, `CellNmp10`, `CellNmp20` at 60):
+fewer null moves where zugzwang is likely. The node now computes its cell. Bench 172532.
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 
