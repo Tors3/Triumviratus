@@ -1041,12 +1041,12 @@
   /*     static-evaluation point, 1347 = par. Bench 21/10: |effect| mean 74, 27% of evaluations above 100.           */ \
   /*     C2ConvExpMax ("an expert thinks the endgame is winning"): the static evaluation enters the blend only when   */ \
   /*     both perspectives use a C2 expert <= C2ConvExpMax (0-3 = endgame experts, the opponent with at most a lone   */ \
-  /*     queen), so the push follows the opinion of an endgame expert; 7 = every expert (the first form).            */ \
+  /*     queen), so the push follows the opinion of an endgame expert; 5 = every expert of Lex (the first form).      */ \
   /*     The "ahead" rule is c2_conv_lean (consilium_bridge.h), shared with C2ConvW: ahead when blend > C2ConvMargin. */ \
   /*     Same judgement as C2ConvW: C2ConvEvalW 0, C2ConvPkSrc 1, C2ConvEffW 1024, C2ConvMargin = C2ConvFrom.        */ \
   P(C2ConvPkSrc, 0, 0, 1)                                                                                  \
   P(C2ConvEffW, 1024, 0, 8192)                                                                             \
-  P(C2ConvExpMax, 7, 0, 7)                                                                                 \
+  P(C2ConvExpMax, 5, 0, 5)                                                                                 \
   /*     C2ConvRoot (the author's idea, 21/10/2026 evening; OFF, SPRT pending): the judgement above costs ~11% of the */ \
   /*     cycles per node with the exact effect (xperf, middlegame). Here the network decides only at the root, with   */ \
   /*     the exact pawn-king effect (x C2ConvEffW, whatever C2ConvPkSrc says), the experts (C2ConvExpMax) and a value: */ \
@@ -1187,8 +1187,6 @@
   P(C2EvalExp3, 0, -256, 256)                                                                              \
   P(C2EvalExp4, 0, -256, 256)                                                                              \
   P(C2EvalExp5, 0, -256, 256)                                                                              \
-  P(C2EvalExp6, 0, -256, 256)                                                                              \
-  P(C2EvalExp7, 0, -256, 256)                                                                              \
   P(C2StmOffset, 0, -64, 64)             /* 26/10/2026, OFF: subtracted from the C2 static evaluation (network    */ \
                                          /* units, side to move). The side-to-move offset against Consilium jumps */ \
                                          /* +4..+19 between exports (C2_SCALA); exports above +16 scored 4-8 Elo  */ \

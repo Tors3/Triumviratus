@@ -558,9 +558,9 @@ int nn_finalize(int unadjusted, int rule50, int bucket) {
 // --- C2 signals (agent B) ---
 // Two evaluation terms that only Consilium Plebis allows (21/10/2026), both applied to the two network outputs before the
 // evaluation constants (nn_scale), in the incremental and in the from-scratch path alike (nnueverify compares them).
-// The values are the search parameters C2Conv* and C2EvalExp0..7 (search/01_params.inc), set by nn_set_c2_eval at the
+// The values are the search parameters C2Conv* and C2EvalExp0..5 (search/01_params.inc), set by nn_set_c2_eval at the
 // start of each search. All 0 = nothing is computed and the evaluation is unchanged. OFF by default; SPRT pending.
-//  - C2EvalExp0..7: a scale per expert of the side to move (learned routing). The old per-bucket scales (EvalScaleB)
+//  - C2EvalExp0..5: a scale per expert of the side to move (learned routing). The old per-bucket scales (EvalScaleB)
 //    follow the piece count and had no gradient in the END1 SPSA (01/10/2026); an expert of C2 is a region of the
 //    routing table, and a capture that switches it compares values of two different experts.
 //  - C2Conv*: endgame conversion, the author's idea. When the pawn-king subnetwork's opinion (what it adds to the
@@ -570,7 +570,7 @@ int nn_finalize(int unadjusted, int rule50, int bucket) {
 //    may know it already; the term is there to be measured.
 namespace {
 int  g_c2_conv[3] = {0, 0, 400};   // C2ConvW (/1024), C2ConvFrom, C2ConvCap (positional units)
-int  g_c2_exp[8]  = {0, 0, 0, 0, 0, 0, 0, 0};
+int  g_c2_exp[6]  = {0, 0, 0, 0, 0, 0};   // the six experts of Lex Hortensia
 bool g_c2_exp_on  = false;
 bool g_c2_on      = false;         // any of the terms on
 // nn_want_pk_effect: keep cn::pk_effect per evaluation for the search. Nothing calls it any more (03/11/2026): in the
@@ -639,7 +639,7 @@ C2Stats g_c2_stats;
 void nn_set_c2_eval(const int* conv, const int* exp_scale) {
     bool any = false;
     for (int i = 0; i < 3; i++) g_c2_conv[i] = conv[i];
-    for (int e = 0; e < 8; e++) any |= (g_c2_exp[e] = exp_scale[e]) != 0;
+    for (int e = 0; e < 6; e++) any |= (g_c2_exp[e] = exp_scale[e]) != 0;
     g_c2_exp_on = any;
     g_c2_on     = any || g_c2_conv[0] != 0;
 }

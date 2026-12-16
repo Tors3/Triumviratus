@@ -210,13 +210,12 @@ static constexpr int c2_tab[4][8] = C2_TAB_LIST;
 static constexpr bool g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
 static constexpr bool g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
 #endif
-// The C2 evaluation terms (C2Conv*, C2EvalExp0..7) live in the bridge (consilium_bridge.cpp). Review 21/10/2026: they
+// The C2 evaluation terms (C2Conv*, C2EvalExp0..5) live in the bridge (consilium_bridge.cpp). Review 21/10/2026: they
 // were pushed only at the start of a search, so "eval" and nnperft after a setoption ran with the old values (nnperft
 // then checked nothing of the terms). Now also pushed at every setoption (dev) and by nnperft.
 static void c2_eval_push() {
   const int conv[3] = {C2ConvW, C2ConvFrom, C2ConvCap};
-  const int exp_scale[8] = {C2EvalExp0, C2EvalExp1, C2EvalExp2, C2EvalExp3,
-                            C2EvalExp4, C2EvalExp5, C2EvalExp6, C2EvalExp7};
+  const int exp_scale[6] = {C2EvalExp0, C2EvalExp1, C2EvalExp2, C2EvalExp3, C2EvalExp4, C2EvalExp5};
   nn_set_c2_eval(conv, exp_scale);
 }
 // Offsets per cell (expert of the side to move x pawn-structure class, 24 cells; 01_params.inc) for reverse futility,
@@ -1830,11 +1829,11 @@ static void root_record(ThreadData &td, NodeState &n, int m, int value, U64 spen
 //  - pawn-king term: C2ConvPkSrc 0 = linear skip x C2ConvPkW (the first form); 1 = exact effect x C2ConvEffW, the
 //    node's own value (node_evaluate read it after a fresh evaluation; else it is computed here, never a value left
 //    by another position);
-//  - C2ConvExpMax < 7: the static evaluation counts only when both perspectives use an expert <= C2ConvExpMax, the
+//  - C2ConvExpMax < 5: the static evaluation counts only when both perspectives use an expert <= C2ConvExpMax, the
 //    endgame experts: the push follows an expert that was trained on such endgames.
 static int c2_conv_side(ThreadData &td, const NodeFrame *f, NodeState &n) {
   long long s = 0;
-  if (C2ConvEvalW && (C2ConvExpMax >= 7 || std::max(c2_expert(td, white), c2_expert(td, black)) <= C2ConvExpMax))
+  if (C2ConvEvalW && (C2ConvExpMax >= 5 || std::max(c2_expert(td, white), c2_expert(td, black)) <= C2ConvExpMax))
     s += (long long)C2ConvEvalW * f->static_eval;
   if (C2ConvPkSrc == 0) {
     if (C2ConvPkW)
@@ -1857,7 +1856,7 @@ static int c2_conv_root_decide(ThreadData &td, int value) {
   if (val_decided(value))
     return 0;
   long long s = 0;
-  if (C2ConvEvalW && (C2ConvExpMax >= 7 || std::max(c2_expert(td, white), c2_expert(td, black)) <= C2ConvExpMax))
+  if (C2ConvEvalW && (C2ConvExpMax >= 5 || std::max(c2_expert(td, white), c2_expert(td, black)) <= C2ConvExpMax))
     s += (long long)C2ConvEvalW * value;
   if (C2ConvEffW)
     s += (long long)C2ConvEffW * c2_pk_effect_now(td);

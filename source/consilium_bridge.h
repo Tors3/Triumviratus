@@ -168,8 +168,8 @@ int nn_pk_effect_fresh(void* handle, const unsigned long long* bb, const unsigne
                        int side_white);
 int nn_pk_effect_now(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
                      int side_white);
-// Evaluation terms of the search parameters C2Conv* and C2EvalExp0..7 (01_params.inc), set at the start of each
-// search (15_threads.inc). All 0 = the evaluation is unchanged. conv = {weight /1024, from, cap}; exp_scale[8] /1024.
+// Evaluation terms of the search parameters C2Conv* and C2EvalExp0..5 (01_params.inc), set at the start of each
+// search (15_threads.inc). All 0 = the evaluation is unchanged. conv = {weight /1024, from, cap}; exp_scale[6] /1024.
 void     nn_set_c2_eval(const int* conv, const int* exp_scale);
 
 // Memory hint from the make (board before the move, bb[12] as above; phase = material band after the move): asks for
