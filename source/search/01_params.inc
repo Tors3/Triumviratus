@@ -1,5 +1,32 @@
 // search/01_params.inc -- Search parameters and the globals shared with the other units.
 //
+// BAKE ROOTBUDGET (29/11/2026, author): RootBudget on in games and in the Pos Solver, in form 4 with the cap per scan:
+// RootBudget 0 -> 1, RbPct 8 -> 1, RbOnlyChkSac 0 -> 1, RbFlights 8 -> 1, RbScanCap 0 -> 50. After each iteration the
+// main thread searches the checking sacrifices against a king with at most one safe square in their own right, full
+// window, within a small share of its nodes (a larger one where the best line is level). Measured neutral in Elo in
+// games; included for correctness: it finds the forced mates behind a sacrifice that the null-window test of the root
+// misses (the mate in 10 of 8/6Qp/p5pP/P2n4/8/5p2/p2K1P2/1k2Bb2 w, 1.Qa1+, stays 0.00 without it). The options stay.
+//
+// BAKE SINGDECIDED (29/11/2026, author): SingDecided 0 -> 1500 (R15: with |root score| >= 1500 the singular move is
+// not extended; the multi-cut and the negative extensions stay). SPRT against 0 where the lever acts: endgame book
+// 12 to 18 pieces without adjudication, 10+0.1, 20+20 physical cores, [-1, 2], three parts on the same PGNs; the
+// measurement the author took: +1.12 +- 1.00 / 20,840 (nElo +5.28, socket 0 +0.9, socket 1 +1.3), LLR +2.47, adopted
+// with no loss shown (stopped at 21,200 games). The option stays for later tuning. Bench 144373 -> 142488.
+//
+// BAKE CORR24 (28/11/2026, author): the SPSA of the whole correction block (9.0 plan s.17; 24 levers: weights, update
+// steps, learning weight and caps, singular bonus, per-expert gravity, evaluation divisor; 8+0.08 without HT, 3000
+// iterations), every lever at its tail mean over the last 750 iterations, rounded, none left out (author: the levers
+// that moved little are taken too): CorrPawnW 15562->14426, CorrMinorW 9744->9165, CorrNonPawnW 10452->10700,
+// CorrNpSideW 0->234, CorrContW 7220->7216, CorrCont6W 5776->5995, CorrContOppW 8000->7970, CorrNoMoveW
+// 80695->79078, CorrPawnUpd 128->122, CorrNonPawnUpd 186->182, CorrCont6Upd 35->38, CorrContOppUpd 70->68,
+// CorrLearnW 1061->1060, CorrBonusMaxHi 256->253, CorrBonusMaxLo 256->259, CorrSingMul 180->169, CorrGrav0-3
+// 1024->1025/1028/1033/1026, CorrEvalDiv 131072->131736; CorrMinorUpd, CorrCont2Upd and CorrCont4Upd stay at
+// 150/130/70. SPRT of the vector against the previous values, same binary and conditions as the SPSA (UHO 8 moves
+// with adjudication, [-1, 2]): +0.81 +- 1.80 / 35,016 (socket 0 +0.32, socket 1 +1.30), LLR +1.00, closed at the
+// author's cap of 35,000 games and adopted with no loss shown. The correction gravities are no longer 1024, so they
+// left the folded-gravity test of the release (kGravFlat, 09_history.inc): the correction updates take the general
+// path, the other tables keep the folded one.
+//
 // R23 CLEANUP (04/11/2026, author, after the analysis docs/audit_8.1/R23_ANALISI_R19_2026-11-04.md): eleven R19 levers
 // that lost or stayed flat and are not worth a retry were removed with their code (all were off, bench unchanged):
 // PriorCutPvOnly, NmpHashCapt, NmpHashBound, NmpSingGuard, CorrSignKey, CorrBadCapt, SingNonCut, BnfpQuiet, DrawSpread,
@@ -130,7 +157,7 @@
 // nodes, -0.55 ply of seldepth; from 2 upward the cap is rarely reached). Bench 325747 (before 460041).
 // To be checked at long TC in the A/B of the release 20261011 against the public 20261010 (30 s / 20 s).
 // BAKE INSUFMATERIAL (11/10/2026 night, user): draw by insufficient material after a capture (rule
-// in Stormphrax, Berserk, Viridithas, Caissa, Coda; our code, rewritten on 15/10; agent AE, §42).
+// common in other engines; our code, rewritten on 15/10; agent AE, §42).
 // SPRT 8+0.08 on the endgame book endgame_12_18 without draw adjudication, tm28, two runs pooled (aeinsuf_eg_8
 // + aeinsuf_eg_8b): +1.13 +- 1.56 Elo over 17,162 games (LLR +0.97; socket 0 +0.77, socket 1 +1.50). First run
 // +1.47 +- 2.39 over 7,000, then the user: "another 10,000 and then bake". At fixed depth the tree does not grow (nodes
@@ -278,32 +305,60 @@
   /* BLOCK 5 - aspiration windows (14_deepen.inc). Defaults give the old behaviour.                              */ \
   /*   AspGrowLo / AspGrowHi  growth of delta (/128) after a fail low / high (one AspGrow = 51 served both)     */ \
   /*   AspFhRed               plies off the search for each fail high in a row (was 1)                         */ \
-  /*   AspLoKeep              ours, off: after a fail low beta keeps AspLoKeep/1024 of the window              */ \
-  /* New levers: own SPRT at the end of the 8.1 queue, then SPSA (possibly per expert).                         */ \
   P(AspGrowLo, 50, 10, 128)                                                                               \
   P(AspGrowHi, 52, 10, 128)                                                                               \
   P(AspFhRed, 1, 0, 3)                                                                                    \
-  P(AspLoKeep, 0, 0, 1024)                                                                                \
-  P(AspFhStep, 0, 0, 3)                  /* 02/11, ours, off: plies given back per fail low (0 = all)       */ \
+  /* SacScan (08/11/2026, the author's idea; sac_scan in 14_deepen.inc): after each iteration from SacScanFrom the   */ \
+  /* main thread searches up to SacScanMax root sacrifices (static exchange below -SacScanSee) one at a time, with   */ \
+  /* the full window, SacScanRed plies shallower, while the scans take less than SacScanPct % of the search time.    */ \
+  /* Off in games until its own SPRT; on in the Pos Solver. SacScanDraw (09/11/2026, the author's idea): only when   */ \
+  /* the best line is level, within SacScanDraw printed centipawns of 0 (0 = any score); the form for the SPRT in   */ \
+  /* games, with SacScan 1.                                                                                         */ \
+  P(SacScan, PSV(0, 1), 0, 1)                                                                             \
+  P(SacScanDraw, PSV(10, 0), 0, 1000)                                                                     \
+  P(SacScanFrom, 8, 1, 64)                                                                                \
+  P(SacScanRed, 2, 0, 16)                                                                                 \
+  P(SacScanMax, 4, 1, 16)                                                                                 \
+  P(SacScanSee, 300, 0, 2000)                                                                             \
+  P(SacScanPct, PSV(10, 50), 1, 100)                                                                      \
+  P(SacScanChecks, PSV(1, 0), 0, 1)      /* only the sacrifices that give check (Pos Solver: all)           */ \
+  P(SacScanVerify, 1, 0, 1)              /* a non-mating sacrifice is promoted only after a full-depth search */ \
+  P(SacScanFlights, PSV(1, 8), 0, 8)     /* only if the opponent king has at most this many safe squares     */ \
+  /* RootBudget (24/11/2026, the author's request; root_budget in 14_deepen.inc): after each iteration from RbFrom   */ \
+  /* the main thread gives some root moves a search of their own, full window, RbRed plies shallower, chosen by a   */ \
+  /* bandit score (prior of the move + its last own result + an exploration bonus), while the scans take at most   */ \
+  /* RbPct % of the thread's nodes and RbMaxScans per iteration. Off (0) = the old search. Baked on 29/11/2026 in    */ \
+  /* form 4 with the cap (see the header): RootBudget, RbPct, RbOnlyChkSac, RbFlights, RbScanCap.                  */ \
+  P(RootBudget, 1, 0, 1)                                                                                  \
+  P(RbFrom, 8, 1, 64)                    /* first iteration with scans                                         */ \
+  P(RbPct, 1, 1, 100)                    /* the scans take at most this % of the thread's nodes                */ \
+  P(RbRed, 2, 0, 16)                     /* plies below the iteration for a scan                               */ \
+  P(RbMaxScans, 6, 1, 32)                /* scans per iteration                                                */ \
+  P(RbChk, 300, 0, 4000)                 /* prior, units: the move gives check                                 */ \
+  P(RbSac, 200, 0, 4000)                 /* prior: its static exchange loses (a sacrifice)                     */ \
+  P(RbCapt, 100, 0, 4000)                /* prior: a capture or a promotion                                    */ \
+  P(RbRank, 8, 0, 400)                   /* prior: minus this per place behind in the root order               */ \
+  P(RbExplore, 200, 0, 4000)             /* exploration: this x sqrt(ln(2 + all scans) / (1 + own scans))      */ \
+  P(RbGapCap, 600, 0, 8000)              /* a scanned move's deficit to the best line counts at most this      */ \
+  P(RbMargin, 100, 0, 2000)              /* a non-mating move must beat the best line by this to be promoted   */ \
+  P(RbDrawCp, 10, 0, 1000)               /* a best line within this many printed cp of 0 counts as level       */ \
+  P(RbDrawPct, 30, 1, 100)               /* the budget of the scans where the best line is level               */ \
+  P(RbOnlyChkSac, 1, 0, 1)               /* only the sacrifices that give check (the moves of the mate in 10)  */ \
+  P(RbFlights, 1, 0, 8)                  /* only against a king with at most this many safe squares (8 = any)  */ \
+  /* RbScanCap (29/11/2026, plan s.9): a real cap per scan. In form 4 one scan took 77% of a search's nodes: the     */ \
+  /* estimate of its cost (twice the last scan) fails when a sacrifice opens a deep line. With RbScanCap > 0 a scan    */ \
+  /* stops after RbScanCap % of the thread's nodes counted before it, and never past the budget left to the scans of   */ \
+  /* the search (RbPct / RbDrawPct); a stopped scan counts as not exact. Main thread only, the other threads go on.   */ \
+  /* 0 = no cap (the form of 24/11).                                                                                 */ \
+  P(RbScanCap, 50, 0, 100)                                                                                \
   /* BLOCK 5 - threads, lazy SMP (15_threads.inc, 14_deepen.inc). Defaults give the old behaviour.              */ \
   /*   SmpVoteBase, SmpVoteScore  share of a thread in the final vote: (score - lowest + base) x weight / 1024   */ \
-  /*   SmpVoteDepth               ours, off: support added per completed ply                                     */ \
   /*   SmpAspCycle, SmpAspStep    aspiration offset per thread, (id % cycle) x step (was id % 8)                 */ \
-  /*   SmpSkew                    off: odd helpers start this many plies ahead (known lazy-SMP variant)          */ \
-  /* Test 17/10/2026 (SmpSkew 1 + SmpVoteDepth 10, 4 threads 2+0.05): +1.72 +- 4.61 / 5,648 games; queued.      */ \
+  /* (SmpVoteDepth, SmpSkew, SmpAff, SmpSac and the R19 SMP levers, all left off, were retired on 11/12/2026.)    */ \
   P(SmpVoteBase, 14, 0, 200)                                                                              \
   P(SmpVoteScore, 1024, 0, 4096)                                                                          \
-  P(SmpVoteDepth, 0, 0, 400)                                                                              \
   P(SmpAspCycle, 8, 1, 16)                                                                                \
   P(SmpAspStep, 1, 0, 8)                                                                                  \
-  P(SmpSkew, 0, 0, 3)                                                                                     \
-  /* SmpAff (SMP-2, the author's direction, ours in this form; restored 04/11/2026 from the innovation code of 01/11,  */ \
-  /*  OFF): the helpers split the 8 material regimes (mean of the two Consilium Plebis experts) into up to 8 groups, */ \
-  /*  0-2 / 3-5 / 6-7 at 4 threads, one regime each from 9 threads (14_deepen.inc), and each reduces SmpAffLmr/1024  */ \
-  /*  of a ply less in the nodes of its group. 4 threads,                                                             */ \
-  /*  10+0.1 without HT: +2.74 +- 5.03 / 4,188 (SPRT paused, LLR +0.54). At one thread it cannot act.                */ \
-  P(SmpAff, 0, 0, 1)                                                                                      \
-  P(SmpAffLmr, 512, -4096, 4096)                                                                          \
   /* SmpRouteShift (21/10/2026, ours; idea 9 of docs/rete/C2_IDEE_FABLE_2026-10-21.md; Consilium Plebis builds only; OFF, */ \
   /*  SPRT pending): the odd helper threads evaluate with the routing table shifted by this many material classes   */ \
   /*  (negative = toward less material, "one trade ahead"; experts clamped to 0..7), so the threads search with a   */ \
@@ -337,15 +392,9 @@
   P(C2HoldDepth, 0, 0, 16)                                                                                \
   P(C2HoldQs, 0, 0, 1)                                                                                    \
   P(C2HoldDist, 1, 1, 7)                                                                                  \
-  /* C2PkStale D (27/10/2026, the author's idea of 25/10: the pawn subnetwork only at some moments of the search; OFF  */ \
-  /* at 0): at nodes of depth <= D and in quiescence a pawn-king cache miss reuses the outputs of the thread's last   */ \
-  /* lookup instead of computing them (consilium/cn.cpp pawn_king). Saves up to ~2% of the time; the evaluation       */ \
-  /* differs only after a pawn or king move that the cache has not seen.                                             */ \
-  /* 4 vs 0, ep486 (27/10): +1.94 +- 3.37 / 10,012 g, 10+0.1 noHT, stopped at 10k (s0 +1.2, s1 +2.7): not shown.     */ \
-  /* 29/10/2026, final net, base 273963: speed -2.50% / -0.87% cycles per node (mg / eg); 4+0.04 noHT +0.82 +- 3.73  */ \
-  /* / 8,924 g; fixed 80k nodes +2.31 +- 6.44 / 2,854 g; fixed 10k nodes -1.62 +- 6.46 / 4,714 g. CLOSED NEUTRAL by   */ \
-  /* the author (at long time controls neither the error nor the speed is visible): stays 0, no SPSA.               */ \
-  P(C2PkStale, 0, 0, 16)                                                                                  \
+  /* (PkStale, 27/10/2026, the author's idea of 25/10: at shallow nodes and in quiescence a pawn-king cache miss      */ \
+  /* reused the outputs of the last lookup. Closed neutral on 29/10/2026, retired on 13/12/2026: with the PkGate the */ \
+  /* subnetwork runs only in near-pawn endgames.)                                                                   */ \
   /* PawnHistLog (29/10/2026, speed idea for an SPRT): log2 of the pawn-history rows per thread slot. 13 = the 8192 rows */ \
   /* of before (12.6 MB with one thread); smaller tables keep more of the rows the quiet score reads in cache, at the   */ \
   /* price of more pawn structures sharing a row. Takes effect at the next new game (search_clear reallocates).       */ \
@@ -359,6 +408,11 @@
   P(MalusMul, 853, 300, 2000)                                                                             \
   P(MalusSub, 235, 0, 800)                                                                                \
   P(MalusMax, 2156, 800, 5000)                                                                            \
+  /* LearnSurprise (30/11/2026, G1): the reward and penalties of a best move that the static evaluation did not see  */ \
+  /* coming (out of check, eval <= best - LearnSurpriseM) learn as from one ply deeper (13_learn.inc, learn_depth). */ \
+  /* BAKED 30/11/2026: the option LearnSurpriseD (plies added, 1 against 0: positive lean on both sockets over      */ \
+  /* 19,536 games at 8+0.08, stopped and adopted by the author) is retired; the margin stays a lever (0 = as tested).*/ \
+  P(LearnSurpriseM, 0, -200, 200)                                                                         \
   /* ===== BLOCK 1 - histories and move ordering. Parameters x4 = one per expert (0: <=9 pieces, 1: 10-15,      */ \
   /* 2: 16-23, 3: >=24). Every default gives the old behaviour (bench 137419). Letters = sub-blocks of           */ \
   /* docs/development/8.1/SEARCH_1_ORDERING.md; code map in docs/conceptual_maps/BLOCK_1_CODE_MAP.md. =====      */ \
@@ -374,7 +428,6 @@
   /*    first plies, pawn, continuations), HlCGrav captures, CorrGrav corrections, TtmGrav hash-move history.     */ \
   /* G. HlAux scale of the first-ply, pawn and continuation updates; HlFNear / HlFFar continuations at 1-2 and   */ \
   /*    3-6 plies; HlEval update from the evaluation difference; EvPen separate weight of its penalties.          */ \
-  /* E. HlDepthQ quadratic term of every amount by depth (q*d*d/64, 0 = linear).                                */ \
   /* C. HtCapt / HtVict capture history and victim value in a capture score (/1024; were 1 and 7);              */ \
   /*    HeMain / HeCont history and cont1 in the order of quiet evasions (only the ratio matters).                */ \
   P(HlGrav0, 1024, 768, 1536)   P(HlGrav1, 1024, 768, 1536)   P(HlGrav2, 1024, 768, 1536)   P(HlGrav3, 1024, 768, 1536)   \
@@ -382,18 +435,15 @@
   P(HlAux0, 1024, 256, 2048)    P(HlAux1, 1024, 256, 2048)    P(HlAux2, 1024, 256, 2048)    P(HlAux3, 1024, 256, 2048)    \
   P(HlFNear0, 1024, 256, 2048)  P(HlFNear1, 1024, 256, 2048)  P(HlFNear2, 1024, 256, 2048)   P(HlFNear3, 1024, 256, 2048)  \
   P(HlFFar0, 1024, 256, 2048)   P(HlFFar1, 1024, 256, 2048)   P(HlFFar2, 1024, 256, 2048)   P(HlFFar3, 1024, 256, 2048)    \
-  P(HlDepthQ0, 0, -64, 64)      P(HlDepthQ1, 0, -64, 64)     P(HlDepthQ2, 0, -64, 64)      P(HlDepthQ3, 0, -64, 64)      \
   P(HlEval0, 1024, 0, 2048)     P(HlEval1, 1024, 0, 2048)     P(HlEval2, 1024, 0, 2048)     P(HlEval3, 1024, 0, 2048)     \
   P(HtCapt0, 1024, 256, 2048)   P(HtCapt1, 1024, 256, 2048)   P(HtCapt2, 1024, 256, 2048)   P(HtCapt3, 1024, 256, 2048)   \
   P(HtVict0, 7168, 3584, 10752) P(HtVict1, 7168, 3584, 10752) P(HtVict2, 7168, 3584, 10752) P(HtVict3, 7168, 3584, 10752) \
   P(HeMain0, 1024, 256, 2048)   P(HeMain1, 1024, 256, 2048)   P(HeMain2, 1024, 256, 2048)   P(HeMain3, 1024, 256, 2048)   \
   P(HeCont0, 1024, 0, 2048)     P(HeCont1, 1024, 0, 2048)     P(HeCont2, 1024, 0, 2048)     P(HeCont3, 1024, 0, 2048)     \
   P(EvPen0, 1024, 256, 2048)    P(EvPen1, 1024, 256, 2048)    P(EvPen2, 1024, 256, 2048)    P(EvPen3, 1024, 256, 2048)    \
-  P(CorrGrav0, 1024, 768, 1536) P(CorrGrav1, 1024, 768, 1536) P(CorrGrav2, 1024, 768, 1536) P(CorrGrav3, 1024, 768, 1536) \
-  /* I. CorrGain weight of the correction in the evaluation (/1024); CorrDepthQ quadratic depth term of its      */ \
-  /*    reward, d + q*d*d/64 (0 = linear).                                                                       */ \
+  P(CorrGrav0, 1025, 768, 1536) P(CorrGrav1, 1028, 768, 1536) P(CorrGrav2, 1033, 768, 1536) P(CorrGrav3, 1026, 768, 1536) \
+  /* I. CorrGain weight of the correction in the evaluation (/1024).                                            */ \
   P(CorrGain0, 1024, 256, 2048) P(CorrGain1, 1024, 256, 2048) P(CorrGain2, 1024, 256, 2048) P(CorrGain3, 1024, 256, 2048) \
-  P(CorrDepthQ0, 0, -64, 64)    P(CorrDepthQ1, 0, -64, 64)    P(CorrDepthQ2, 0, -64, 64)    P(CorrDepthQ3, 0, -64, 64)    \
   P(TtmGrav0, 1024, 768, 1536)  P(TtmGrav1, 1024, 768, 1536)  P(TtmGrav2, 1024, 768, 1536)  P(TtmGrav3, 1024, 768, 1536)  \
   P(PrevContMalus, 713, 0, 1500)                                                                          \
   P(LowPlyScale, 712, 0, 1500)                                                                            \
@@ -413,19 +463,15 @@
   P(StSort0, 3223, 1000, 8000)  P(StSort1, 3223, 1000, 8000)  P(StSort2, 3223, 1000, 8000)  P(StSort3, 3223, 1000, 8000)  \
   /* B. Checks in the quiet-move score (11_queue.inc):                                                          */ \
   /*    ChkBonus bonus of a direct check, ChkSee exchange loss it may accept (were fixed at 13323 and -75)        */ \
-  /*    ChkDisc  ours, off: bonus for a quiet move that discovers a check; own SPRT at the end of the queue       */ \
   P(ChkBonus0, 13323, 0, 40000) P(ChkBonus1, 13323, 0, 40000) P(ChkBonus2, 13323, 0, 40000) P(ChkBonus3, 13323, 0, 40000) \
   P(ChkSee0, -75, -400, 100)    P(ChkSee1, -75, -400, 100)    P(ChkSee2, -75, -400, 100)    P(ChkSee3, -75, -400, 100)    \
-  P(ChkDisc0, 0, 0, 40000)      P(ChkDisc1, 0, 0, 40000)      P(ChkDisc2, 0, 0, 40000)      P(ChkDisc3, 0, 0, 40000)      \
   /* B. Threats in the quiet-move score, points per unit of material of the moving piece (11_queue.inc):        */ \
   /*    ThrEsc  the piece leaves a square attacked by a lower-value enemy piece                                 */ \
   /*    ThrEnt  the piece enters such a square (one weight, ThreatOrderMul = 20, served both; tuned value 25)   */ \
-  /*    ThrSafe ours, off: extra bonus when the threatened piece escapes to an unattacked square; own SPRT      */ \
   /*    (30/10/2026) ThrEsc/ThrEnt in 1/64 of a point (1280 = the old 20; the term is shifted right by 6, exact   */ \
   /*    for multiples of 64), so that the SPSA moves them on a fine scale instead of steps of 2 on 20.           */ \
   P(ThrEsc0, 1280, 0, 3840)  P(ThrEsc1, 1280, 0, 3840)  P(ThrEsc2, 1280, 0, 3840)  P(ThrEsc3, 1280, 0, 3840)  \
   P(ThrEnt0, 1280, 0, 3840)  P(ThrEnt1, 1280, 0, 3840)  P(ThrEnt2, 1280, 0, 3840)  P(ThrEnt3, 1280, 0, 3840)  \
-  P(ThrSafe0, 0, 0, 60)  P(ThrSafe1, 0, 0, 60)  P(ThrSafe2, 0, 0, 60)  P(ThrSafe3, 0, 0, 60)              \
   /*    QuietSeeMal, REMOVED 05/11/2026: malus for a quiet move onto an enemy-attacked square where the exchange   */ \
   /*    loses the piece (beyond ThrEnt), 1280 against off at 20+0.2 -6.76 +- 8.82 / 1,542. Code in                */ \
   /*    _backup/Triumviratus_8.1_pre_rimozione_quietseemal_2026-11-05 (docs/audit_8.1/R24).                       */ \
@@ -433,42 +479,17 @@
   /*    1024 = the old 8 x entry / (1 + ply), 0 = the same weight at every ply. Max 3072: beyond it the 40-bit  */ \
   /*    reciprocal of 11_queue.inc is no longer exact.                                                          */ \
   P(LpDecay0, 1024, 0, 3072) P(LpDecay1, 1024, 0, 3072) P(LpDecay2, 1024, 0, 3072) P(LpDecay3, 1024, 0, 3072) \
-  /* Threat-context history (09_history.inc), shared by all experts: 0 = off (old tree), 1-3 = factored form   */ \
-  /* (flat table always updated + a correction per context, read only by the ordering; 3 is the value used in   */ \
-  /* the tuning runs). The separate-table forms were removed on 17/10/2026 (H0 at 8+0.08).                      */ \
-  /* BAKE 17/10/2026 (block 1, see the head of the file): ThreatHist 0 -> 3, ThreatCtxW 1024 -> 1156,           */ \
-  /* ThreatCtxUpd 1024 -> 1083 (provisional: own SPRT of ThreatHist at the end of the 8.1 queue).               */ \
-  P(ThreatHist, 0, 0, 3)                                                                                  \
-  P(ThreatCtxW, 1024, 0, 3072)           /* weight of the context correction in the ordering, /1024 */          \
-  P(ThreatCtxUpd, 1024, 0, 3072)         /* scale of the update of the context correction, /1024 */             \
-  /* ThreatBal (ours; one threat balance of a quiet move in place of the threat term and the safe-square attack     */ \
-  /*  bonuses) lost -17.3 +- 12.7 over 684 games in a package and was REMOVED on 28/10/2026 with its weights.     */ \
-  /* LmrRank (block 2 of 8.1, 16/10/2026, ours): for the ordered quiet moves, the move number of the base reduction */ \
-  /* mixed with an "effective" number from the gap between its ordering score and the best quiet move of the node   */ \
-  /* (13_search.inc). 0 = off (tree unchanged). Scale: points of gap for one more move; mix per expert, /1024 (0 = */ \
-  /* the order number only, 1024 = the effective number only).                                                       */ \
   /* A. Reading the histories in the quiet-move score (11_queue.inc), /1024: main history (old weight x2), pawn  */ \
-  /*    history (x2), near continuations cont1+cont2 (x1), far ones cont3+cont4+cont6 (x1), first plies (x1),    */ \
-  /*    and HmAgree (ours): share of the smaller of cont1 and cont2 when they agree in sign (0 = none).          */ \
+  /*    history (x2), near continuations cont1+cont2 (x1), far ones cont3+cont4+cont6 (x1), first plies (x1).    */ \
   P(HmMain0, 2048, 0, 6144) P(HmMain1, 2048, 0, 6144) P(HmMain2, 2048, 0, 6144) P(HmMain3, 2048, 0, 6144) \
   P(HmPawn0, 2048, 0, 6144) P(HmPawn1, 2048, 0, 6144) P(HmPawn2, 2048, 0, 6144) P(HmPawn3, 2048, 0, 6144) \
   P(HmNear0, 1024, 0, 3072) P(HmNear1, 1024, 0, 3072) P(HmNear2, 1024, 0, 3072) P(HmNear3, 1024, 0, 3072) \
   P(HmFar0, 1024, 0, 3072)  P(HmFar1, 1024, 0, 3072)  P(HmFar2, 1024, 0, 3072)  P(HmFar3, 1024, 0, 3072)  \
   P(HmLow0, 1024, 0, 3072)  P(HmLow1, 1024, 0, 3072)  P(HmLow2, 1024, 0, 3072)  P(HmLow3, 1024, 0, 3072)  \
-  P(HmAgree0, 0, -1024, 1024) P(HmAgree1, 0, -1024, 1024) P(HmAgree2, 0, -1024, 1024) P(HmAgree3, 0, -1024, 1024) \
-  P(LmrRank, 0, 0, 1)                                                                                     \
-  P(LmrRankScale, 4000, 500, 20000)                                                                       \
-  P(LmrRankMix0, 512, 0, 1024)                                                                            \
-  P(LmrRankMix1, 512, 0, 1024)                                                                            \
-  P(LmrRankMix2, 512, 0, 1024)                                                                            \
-  P(LmrRankMix3, 512, 0, 1024)                                                                            \
   /* pruning before the moves */                                                                          \
   /* Block 3 in our form (20/10/2026, 13_search.inc eval_gates, null_probe, capture_probe, capture_gate,           */ \
-  /* quiet_gate): numbers once written in the code as parameters at their old values, terms per expert of our    */ \
-  /* own at 0 (same tree, bench unchanged).                                                                       */ \
-  P(RazorExp0, 0, -400, 400) P(RazorExp1, 0, -400, 400) P(RazorExp2, 0, -400, 400) P(RazorExp3, 0, -400, 400)     \
+  /* quiet_gate): numbers once written in the code as parameters at their old values (same tree).               */ \
   P(RfpHuntDepth, 6, 2, 20)              /* reverse futility below this depth while hunting a mate         */ \
-  P(NmpExp0, 0, -200, 200) P(NmpExp1, 0, -200, 200) P(NmpExp2, 0, -200, 200) P(NmpExp3, 0, -200, 200)             \
   P(NmpBetaFloor, 2000, 500, 4000)       /* no null move with beta below -NmpBetaFloor                     */ \
   P(NmpDepthDiv, 3, 2, 6)                /* null-move reduction: + depth / NmpDepthDiv                     */ \
   P(NmpVerifyNum, 3, 1, 4)               /* verification: no null move for NmpVerifyNum/4 of the depth     */ \
@@ -476,8 +497,6 @@
   P(ProbCutMinDepth, 3, 2, 8)                                                                              \
   P(ProbCutRed, 3, 2, 6)                 /* ProbCut search ProbCutRed plies shallower, +RedImp improving   */ \
   P(ProbCutRedImp, 2, 0, 4)                                                                                \
-  P(ProbCutExp0, 0, -200, 200) P(ProbCutExp1, 0, -200, 200) P(ProbCutExp2, 0, -200, 200)                         \
-  P(ProbCutExp3, 0, -200, 200)                                                                             \
   /* Move count in our form (27/10/2026, docs/audit_8.1/R9): threshold = LmpBase + (LmpLin*d + LmpQuad*d^2)/16,    */ \
   /* times LmpNotImp/1024 when the node is not improving. At 0/16/512 it is the old (LmpBase + d^2) halved when not   */ \
   /* improving (bench unchanged); the SPSA moves the three levers.                                                  */ \
@@ -488,7 +507,6 @@
   P(CaptFutMaxDepth, 8, 2, 16)           /* capture futility below this corrected depth                    */ \
   P(QuietFutMaxDepth, 12, 4, 20)         /* quiet futility below this corrected depth                      */ \
   P(RazorMul, 452, 100, 1200)                                                                             \
-  P(RazorAllOnly, 0, 0, 1)               /* 02/11, ours, off: razoring only in ALL nodes                    */ \
   P(RfpMaxDepth, 19, 4, 30)                                                                               \
   P(RfpMultBase, 50, 10, 120)                                                                             \
   P(RfpMultDepth, 4, 0, 16)                                                                               \
@@ -497,35 +515,16 @@
   P(RfpImproving, 2852, 0, 5000)                                                                          \
   P(RfpOppWorse, 335, 0, 1500)                                                                            \
   P(RfpCorrDiv, 198435, 50000, 800000)                                                                    \
-  /* Reverse futility in our form (27/10/2026, docs/audit_8.1/R9; 13_search.inc eval_gates): margin = mult*d -      */ \
-  /* lean*mult/1024 + |corr| + RfpCorrSign*corr/1024 + RfpMarginBase, corr = signal/RfpCorrDiv. RfpMarginBase is a   */ \
-  /* constant in evaluation units (pawn = 208) that does not grow with depth; RfpCorrSign reads the sign of the     */ \
-  /* correction (positive = wider margin when the correction raised the evaluation). Neutral 0/0 = the old margin.  */ \
-  P(RfpMarginBase, 0, -100, 200)                                                                          \
-  P(RfpCorrSign, 0, -1024, 1024)                                                                          \
-  /* RfpDisagree (20/10/2026, ours, off): reverse-futility margin + RfpDisagree/1024 per unit of |psqt - positional| */ \
-  /* above RfpDisThr of the expert (upper quartile of the disagreement in the prunelog data, 6,000 positions).     */ \
-  P(RfpDisagree, 0, -1024, 1024)         /* 256: -6.60 +- 9.04 (1,422, 12+0.12 noHT, UHO): DISCARDED 20/10 */ \
-  P(RfpDisThr0, 1326, 0, 8192) P(RfpDisThr1, 773, 0, 8192) P(RfpDisThr2, 763, 0, 8192) P(RfpDisThr3, 545, 0, 8192) \
+  /* Reverse futility (13_search.inc eval_gates): margin = mult*d - lean*mult/1024 + |corr|, corr = signal/RfpCorrDiv. */ \
   P(RfpBetaWeight, 690, 0, 1024)                                                                          \
   P(NmpDepthMul, 15, 0, 40)                                                                               \
   P(NmpImproving, 47, 0, 150)                                                                             \
   P(NmpBase, 302, 0, 800)                                                                                 \
-  P(NmpSibCut, 0, 0, 200)                /* 02/11, ours, off: null floor - this per sibling cut by its null */ \
-  P(NmpSibCap, 4, 1, 16)                 /* at most this many such siblings                                 */ \
   P(NmpRedBase, 7, 3, 12)                                                                                 \
   P(NmpEvalDiv, 223, 64, 1024)                                                                            \
-  /* Null-move reduction in our form (27/10/2026, docs/audit_8.1/R9; 13_search.inc null_probe): R = NmpRedBase +    */ \
-  /* d/NmpDepthDiv + max((eval - beta)/NmpEvalDiv, 0) + (DeepNmp + NmpRedDepth*d + NmpRedImp*improving + 10 key   */ \
-  /* bits) / 1024. NmpRedDepth is a continuous slope (1024ths of a ply per ply of depth) on top of the integer      */ \
-  /* d/NmpDepthDiv; NmpRedImp is 1024ths of a ply on an improving node. Neutral 0/0 = the old R (bench unchanged).   */ \
-  P(NmpRedDepth, 0, -128, 128)                                                                            \
-  P(NmpRedImp, 0, -1024, 1024)                                                                            \
+  /* Null-move reduction (13_search.inc null_probe): R = NmpRedBase + d/NmpDepthDiv + max((eval - beta)/NmpEvalDiv, */ \
+  /* 0), plus in analysis the preset's "deep" offset in 1024ths of a ply.                                          */ \
   P(NmpVerifyDepth, 16, 6, 30)                                                                            \
-  /* Endgame rule (report R2, 18/10/2026): no null move when the side to move has at most NmpFewMoves legal moves  */ \
-  /*  and at most NmpFewPieces pieces are on the board (zugzwang is likely there). 0 = off, identical tree.        */ \
-  P(NmpFewMoves, 0, 0, 10)                                                                                \
-  P(NmpFewPieces, 15, 2, 32)                                                                              \
   /* NmpNpmFloor (22/10/2026, was C2NmpMask, which read the same material through the network's routing table): no   */ \
   /*  null move when the side to move has at most this much non-pawn material (N = B = 3, R = 5, Q = 9). 3 = a minor */ \
   /*  piece or less, 5 = also a lone rook; zugzwang is common there. 0 = off (only pawns: always skipped).           */ \
@@ -542,22 +541,6 @@
   P(CaptFutHist, 135, 0, 400)            /* /1024 */                                                      \
   P(CaptSeeDepth, 176, 50, 400)                                                                           \
   P(CaptSeeHist, 35, 0, 120)             /* /1024 */                                                      \
-  /* Block 3, levers per expert (20/10/2026, ours, off): the prunelog data (tools/prunelog_analyze.py) show the     */ \
-  /* endgame expert losing 2-7 times more good moves to the move rules (capture futility 4.5% vs 1.3%, move count */ \
-  /* 2.2% vs 0.3%, capture exchange 2.0% vs 0.6%). LmpExp in 1/1024 of the move-count threshold; CaptFutExp and   */ \
-  /* CaptSeeExp in evaluation units added to the margin (pawn = 208). Positive = less pruning.                     */ \
-  P(LmpExp0, 0, -512, 2048) P(LmpExp1, 0, -512, 2048) P(LmpExp2, 0, -512, 2048) P(LmpExp3, 0, -512, 2048)           \
-  P(CaptFutExp0, 0, -400, 800) P(CaptFutExp1, 0, -400, 800) P(CaptFutExp2, 0, -400, 800)                           \
-  P(CaptFutExp3, 0, -400, 800)                                                                                       \
-  P(CaptSeeExp0, 0, -400, 800) P(CaptSeeExp1, 0, -400, 800) P(CaptSeeExp2, 0, -400, 800)                           \
-  P(CaptSeeExp3, 0, -400, 800)                                                                                       \
-  P(PrExpRootDepth, 0, 0, 40)            /* the levers above act from this iteration depth on (0 = always) */ \
-  /* 20/10/2026, endgame package LmpExp0=1024, CaptFutExp0=208, CaptSeeExp0=104 (endgame book, no draw            */ \
-  /* adjudication): 8+0.08 HT -6.81 +- 6.77 (918); 10+0.1 noHT +0.20 +- 4.46 (1,748); with PrExpRootDepth=20 at    */ \
-  /* 20+0.2 HT -1.62 +- 6.16 (856, endgame depth 32-35, gate open). Level once there is time: off, kept for SPSA. */ \
-  /* Opposite package, prune more in experts 2-3 (LmpExp2/3=-256, CaptFutExp2/3=-104, UHO): 10+0.1 noHT +1.30 +-  */ \
-  /* 3.75 (8,016), socket 1 at 12+0.12 noHT -15.90 +- 13.81 (634), all +0.04 +- 3.62 (8,650); clear minus on the  */ \
-  /* Zen 4 laptop at 12+0.12. DISCARDED 20/10/2026.                                                                */ \
   P(QuietHistPrune, 3860, 1000, 10000)                                                                    \
   P(QuietMainHistMul, 68, 0, 200)        /* /32 */                                                        \
   P(QuietFutDepth, 92, 40, 300)                                                                          \
@@ -567,20 +550,27 @@
   /* Block 3 forms of ours (27/10/2026, docs/audit_8.1/R9): one term per rule that the inherited form lacks, at its */ \
   /* neutral value (bench unchanged); with the coefficients above they form the rule our way once the SPSA (or the */ \
   /* prunelog estimate) moves them. d = depth, rd = depth corrected by the reduction (and the history, quiet moves). */ \
-  /*  RazorLin       razoring margin RazorMul*d^2 + RazorLin*d                                                      */ \
-  /*  ProbCutDepth   ProbCut raise + ProbCutDepth*d/16                                                              */ \
   /*  CaptFutVictim  capture futility counts the victim at CaptFutVictim/1024 of its value                          */ \
   /*  CaptSeeQuad    capture exchange margin CaptSeeDepth*d + CaptSeeQuad*d^2/16                                     */ \
   /*  QuietHistBase  quiet history prune below -(QuietHistPrune*d + QuietHistBase)                                  */ \
   /*  QuietFutQuad   quiet futility + QuietFutQuad*rd^2/16 (rd > 0)                                                  */ \
   /*  QuietSeeLin    quiet exchange margin QuietSeeMul*rd^2 + QuietSeeLin*rd                                         */ \
-  P(RazorLin, 0, -400, 400)                                                                               \
-  P(ProbCutDepth, 0, -160, 320)                                                                           \
   P(CaptFutVictim, 1047, 512, 1536)                                                                       \
   P(CaptSeeQuad, -1, -64, 128)                                                                             \
   P(QuietHistBase, -277, -4000, 8000)                                                                        \
   P(QuietFutQuad, 1, -64, 128)                                                                            \
   P(QuietSeeLin, 4, -60, 120)                                                                             \
+  /* Futility by move class (09/11/2026, ours, OFF; SPRT pending). The quiet gate asks one margin of every quiet    */ \
+  /* move of a node, yet two classes of quiet moves differ. A "working" move takes a piece away from a lesser enemy */ \
+  /* attacker, or newly attacks an enemy piece of greater value, and lands on a square no lesser enemy piece        */ \
+  /* attacks; the other quiet moves do neither. Evaluation units, as QuietFutBase.                                  */ \
+  /*  FutThrSpare  margin added for a working move (it is searched closer to alpha)                                 */ \
+  /*  FutThrPlain  margin taken from the other quiet moves                                                          */ \
+  /*  FutThrHang   further margin taken from them while one of our pieces is attacked by a lesser enemy piece       */ \
+  /* All 0: the old gate, identical tree.                                                                           */ \
+  P(FutThrSpare, 0, 0, 400)                                                                                \
+  P(FutThrPlain, 0, 0, 200)                                                                                \
+  P(FutThrHang, 0, 0, 400)                                                                                 \
   /* estensioni */                                                                                        \
   P(SingMarginBase, 76, 20, 150)                                                                          \
   P(SingMarginTtPv, 70, 0, 200)                                                                           \
@@ -588,16 +578,13 @@
   P(SingDoublePv, 215, 0, 500)                                                                            \
   P(SingDoubleQuiet, 145, 0, 400)                                                                         \
   /* Ladder of the extra plies (19/10/2026, ours): the first rung is the Double threshold above, every further rung */ \
-  /* sits one step higher. Step = Base + Pv*pv - Quiet*quiet + TtPv*tt_pv + hist term - Deep*beyond + Depth*depth/16. */ \
-  /* Start values = the old separate third threshold rewritten as a step (same tree); SingStepDepth and a third    */ \
-  /* rung (SingRungs 3) are ours and start off.                                                                     */ \
+  /* sits one step higher. Step = Base + Pv*pv - Quiet*quiet + TtPv*tt_pv + hist term - Deep*beyond.               */ \
+  /* Start values = the old separate third threshold rewritten as a step (same tree); a third rung (SingRungs 3) is */ \
+  /* ours and starts off.                                                                                           */ \
   P(SingStepBase, 66, -100, 300)                                                                          \
   P(SingStepPv, 79, -100, 300)                                                                            \
   P(SingStepQuiet, 38, -100, 300)                                                                         \
   P(SingStepTtPv, 80, 0, 300)                                                                             \
-  P(SingStepDepth, 0, -64, 64)           /* ours: step per 16 plies of depth. DISCARDED 19/10/2026, loses  */ \
-                                         /* both ways (8+0.08 HT, UHO): -32 -3.05 +- 5.53 (4,106), +32     */ \
-                                         /* -5.49 +- 8.18 (1,836); a step constant with depth stays.       */ \
   P(SingRungs, 2, 1, 3)                  /* ours: extra plies at most (1 + SingRungs in all). 3 DISCARDED  */ \
                                          /* 19/10/2026: -13.61 +- 9.47 (1,456, 8+0.08 HT, UHO).            */ \
   /* Block 4 in our form (19/10/2026, 13_search.inc singular_probe): the thresholds of the previous code become  */ \
@@ -607,16 +594,10 @@
   P(SingHashSlack, 3, 0, 6)              /* the hash entry may be this many plies shallower than the node   */ \
   P(SingMarginDiv, 64, 32, 128)          /* the margin of the bar is per this many plies of depth          */ \
   P(SingDepthMul, 1026, 512, 1536)       /* depth of the exclusion search, new_depth * Mul / 2048          */ \
-  /* Singular bar in our form (27/10/2026, docs/audit_8.1/R9): s_beta = hash value - margin*d/SingMarginDiv -        */ \
-  /* SingBarBase (evaluation units, a constant at every depth); s_depth = (new_depth*SingDepthMul + 128*SingDepthOfs) */ \
-  /* / 2048 (SingDepthOfs in sixteenths of a ply). Neutral 0/0 = the old bar and depth (bench unchanged).           */ \
-  P(SingBarBase, 0, -32, 64)                                                                               \
-  P(SingDepthOfs, 0, -32, 32)                                                                              \
   P(SingExp0, 0, -40, 40)                /* ours: margin of the bar per expert of the network              */ \
   P(SingExp1, -1, -40, 40)                                                                                  \
   P(SingExp2, 3, -40, 40)                                                                                  \
   P(SingExp3, 0, -40, 40)                                                                                  \
-  P(SingSurplus, 0, -16, 16)             /* ours: margin per ply of hash depth beyond what is needed       */ \
   P(SingMoving, 2, -16, 16)              /* ours: margin per 64 units of |hash value - static evaluation|  */ \
   P(SingLvlExp0, 1, -100, 100)           /* ours: thresholds of the extra plies per expert                 */ \
   P(SingLvlExp1, 1, -100, 100)                                                                             \
@@ -625,20 +606,13 @@
   P(SingNegHigh, 4, 0, 4)                /* negative extension when the hash value clears beta             */ \
   P(SingNegCut, 3, 0, 4)                 /* negative extension on an expected cut node. 2: -1.98 +- 4.51   */ \
                                          /* (6,322, 8+0.08 HT, UHO, 19/10/2026), stopped; 3 stays.         */ \
-  P(SingleReply, 0, 0, 3)                /* ours, off (19/10/2026): plies for the only legal reply to check */ \
-                                         /* 1: -10.76 +- 13.26 (678, 8+0.08 HT, UHO), stopped. Single      */ \
-                                         /* replies: 0.6% of game positions, 6.5% of checks; bench +4%.    */ \
   /* SBAKE LDSE 14/10/2026 (user): non-regression at 40+0.4 HT of time + Ldse together (tm53), release side            \
      -9.37 +- 10.91 over 890 (was -13.7 at 660); from the PGNs both sides spend the same time per phase (+-4%) but the  \
      side without the levers goes 0.1-0.25 ply deeper: Ldse suspected (tuned at 10+0.1, long-TC check stopped at 216).  \
      Back to 0 (off); to be retried alone at 30 s. Before: 76. */                                                      \
-  /* Two-line search (AnShadow, Pos Solver, 15/10/2026): cheaper variants. ShadowFrom: the second line only from  */\
-  /* this root depth; ShadowRed: the second line N plies shorter; ShadowMargin: the second line only if its last    */\
-  /* score is within the margin (internal units, ~526 = 100 cp) of the first (0 = always). Default = full AnShadow; */\
-  /* without AnShadow none of the three counts.                                                                     */\
+  /* Two-line search (AnShadow, Pos Solver, 15/10/2026): ShadowFrom, the second line only from this root depth.     */\
+  /* Default = full AnShadow; without AnShadow it does not count.                                                   */\
   P(ShadowFrom, 1, 1, 40)                                                                                 \
-  P(ShadowRed, 0, 0, 8)                                                                                   \
-  P(ShadowMargin, 0, 0, 4000)                                                                             \
   /* AnDirect (15/10/2026): winning threshold and maximum distance between the two lines, in printed cp.        */\
   P(DirectFrom, 300, 0, 3000)                                                                             \
   P(QuietFrom, 10, 1, 40)                                                                                 \
@@ -693,17 +667,6 @@
   P(LmrDeepRedMin, 2, 1, 4)              /* first move: the second ply off only above this depth           */ \
   P(DeeperMargin, 51, 0, 200)                                                                             \
   P(ShallowerMargin, 8, 0, 60)                                                                            \
-  /* ResOwn (19/10/2026, ours, off): re-search depth after a reduced move fails high from its margin over alpha  */ \
-  /* against the uncertainty of the node, u = ResU0 + ResUc*corr/64 + ResUr*(plies of reduction); one ply deeper */ \
-  /* above ResKp*u/64, one shallower below ResKm*u/64 (fit on 9.2 million moves, redres_fit.py). Against the old */ \
-  /* margins +0.22 +- 4.42 over 6,238 games (10+0.1 and 6+0.06 noHT, 8+0.08 HT); baked on 19/10 and taken back  */ \
-  /* out the same night with the rest of block 2 (see the RESTORE note at the top).                             */ \
-  P(ResOwn, 0, 0, 1)                                                                                      \
-  P(ResU0, 8, 1, 64)                                                                                      \
-  P(ResUc, 1, 0, 16)                                                                                      \
-  P(ResUr, 8, 0, 32)                                                                                      \
-  P(ResKp, 32, 0, 256)                                                                                    \
-  P(ResKm, 4, 0, 64)                                                                                      \
   /* Quiescence, block 5 in our form (17/10/2026; 12_quiesce.inc). Defaults = the old tree.                   */ \
   /*  QsFut   margin over the stand for a capture to be worth searching, per expert (was 312 for all)          */ \
   /*  QsSee   exchange loss a capture may accept, per expert (was 74 for all)                                  */ \
@@ -714,92 +677,54 @@
   P(QsSee0, 74, 0, 300)     P(QsSee1, 74, 0, 300)     P(QsSee2, 74, 0, 300)     P(QsSee3, 74, 0, 300)          \
   P(QsGate, 2, 0, 8)                                                                                      \
   P(QsVictimW, 1024, 512, 1536)                                                                           \
-  /*  QsMatStand (29/10/2026, ours, OFF; speed session R15 §3f, approved by the author): in a non-PV quiescence   */ \
-  /*  node out of check whose evaluation is not in the hash, if the material balance (SeeVal*) minus QsMatStand  */ \
-  /*  is already at or above beta, the node stands on the material and returns beta without calling the network */ \
-  /*  (~5,000 cycles per evaluation, 0.40 fresh evaluations per node). 0 = off, identical tree. Build with       */ \
-  /*  -DTRIUMV_QSMAT_STATS to count how often it fires and how often the network would have said < beta.       */ \
-  /*  QsMatScale: SEE units (pawn 208) to evaluation units (pawn ~356), /1024.                                  */ \
-  P(QsMatStand, 0, 0, 4000)                                                                               \
-  P(QsMatScale, 1752, 1024, 2560)                                                                         \
-  /*  QsMatMode: 0 = the material balance, 1 = from the parent (its corrected evaluation minus what the move    */ \
-  /*  that led here took; 12_quiesce.inc qs_stand_estimate).                                                      */ \
-  P(QsMatMode, 0, 0, 1)                                                                                   \
   P(QsSeeFutW, 1024, 512, 1536)                                                                           \
   /* correction history */                                                                                \
-  P(CorrPawnW, 15562, 0, 40000)                                                                           \
-  P(CorrMinorW, 9744, 0, 40000)                                                                           \
-  P(CorrNonPawnW, 10452, 0, 40000)                                                                        \
+  P(CorrPawnW, 14426, 0, 40000)                                                                           \
+  P(CorrMinorW, 9165, 0, 40000)                                                                           \
+  P(CorrNonPawnW, 10700, 0, 40000)                                                                        \
   /* Correction combination in our form (27/10/2026, docs/audit_8.1/R9; 09_history.inc corr_signal): the non-pawn  */ \
   /* tables of the two colours weigh CorrNonPawnW * (own + opp) + CorrNpSideW * (own - opp), own = side to move.    */ \
   /* Neutral 0 = one weight for both (the old sum, bench unchanged); the SPSA (block Q) moves it.                   */ \
-  P(CorrNpSideW, 0, -10000, 10000)                                                                        \
-  P(CorrContW, 7220, 0, 30000)                                                                            \
+  P(CorrNpSideW, 234, -10000, 10000)                                                                      \
+  P(CorrContW, 7216, 0, 30000)                                                                            \
   P(CorrMinorUpd, 150, 0, 400)           /* /128 */                                                       \
-  P(CorrNonPawnUpd, 186, 0, 400)                                                                          \
+  P(CorrNonPawnUpd, 182, 0, 400)                                                                          \
   /* Corrections, proposals of the report docs/audit_8.0/N_CORREZIONI.md (06/10/2026); off = tree unchanged */ \
-  P(CorrCont6W, 5776, 0, 30000)          /* continuation also with our move at -6 (0 = off)               */ \
+  P(CorrCont6W, 5995, 0, 30000)         /* continuation also with our move at -6 (0 = off)               */ \
                                          /* 02/11: on with the other weights rebalanced (BAKE CORR6)      */ \
-  P(CorrCont6Upd, 35, 0, 256)            /* step of the continuation at -6, /128 */                       \
-  P(CorrContOppW, 0, 0, 30000)           /* user's idea (06/10): continuation with the opponent's PLAN, the */ \
+  P(CorrCont6Upd, 38, 0, 256)           /* step of the continuation at -6, /128 */                       \
+  P(CorrContOppW, 7970, 0, 30000)       /* user's idea (06/10): continuation with the opponent's PLAN, the */ \
                                          /* pair (their move at -3, their move at -1); 0 = off           */ \
-                                         /* =4011 at 12+0.12 -5.15 +- 12.68 / 742; =8000 at 8+0.08 -4.81 +- 8.67 */ \
-                                         /* / 1,806. The cells carry signal (corr. with the residual +0.24), */ \
-                                         /* NPS cost ~1%, tree unchanged: off, goes into the SPSA CORR1 from 4011 */ \
-  P(CorrContOppUpd, 70, 0, 256)          /* step of the opponent continuation, /128 */                    \
-  P(CorrLearnMode, 0, 0, 15)             /* bit 1: nothing if excluded without moves; 2: nothing in excluded */ \
-                                         /* nodes; 4: nothing from decided values; 8: exact PV nodes in every */ \
-                                         /* direction. 06/10 at 12+0.12: =1 does not change the bench (skipped); */ \
-                                         /* =2 -1.64 +- 7.80 / 2,114 (off); 4 and 8 not yet tried            */ \
-  P(CorrExpertW, 0, 0, 40000)          /* per-expert pawn table ADDED to the shared one (0 =            */ \
-                                         /* off); it enters only the evaluation, not the selectivity       */ \
-  P(CorrExpertUpd, 128, 0, 400)          /* step of the per-expert table, /128 */                         \
-  P(CorrExpertBands, 4, 2, 4)            /* 4 = one expert per band; 2 = two bands (<=15 / >=16 pieces) */ \
+                                         /* 8.0: =4011 at 12+0.12 -5.15 +- 12.68 / 742, =8000 at 8+0.08     */ \
+                                         /* -4.81 +- 8.67 / 1,806 (off). BAKE 24/11/2026 at 8000 on the 9.0 */ \
+                                         /* tree with Lex: +2.70 +- 2.15 / 24,698 (UHO 8+0.08, [-1, 2], H1); */ \
+                                         /* a weight, kept as a parameter for the SPSA of the corrections   */ \
+  P(CorrContOppUpd, 68, 0, 256)         /* step of the opponent continuation, /128 */                    \
   /* Constants of the correction update, formerly hard-coded: now levers for the SPSA CORR1 (report        \
-     N_CORREZIONI 4.3). The defaults are the old values: identical tree. */                                \
-  P(CorrPawnUpd, 128, 32, 256)           /* step of the pawn table, /128 */                               \
+     N_CORREZIONI 4.3). Defaults from the SPSA of the correction block (BAKE CORR24, 28/11/2026). */         \
+  P(CorrPawnUpd, 122, 32, 256)           /* step of the pawn table, /128 */                               \
   P(CorrCont2Upd, 130, 0, 256)           /* step of the continuation at -2, /128 */                       \
   P(CorrCont4Upd, 70, 0, 256)            /* step of the continuation at -4, /128 */                       \
   P(CorrBonusHi, 12, 4, 32)              /* bonus per depth when there is a better move, /128 */          \
   P(CorrBonusLo, 18, 4, 40)              /* bonus per depth on a fail low, /128 */                        \
-  P(CorrBonusMaxHi, 256, 64, 600)        /* cap of the positive bonus */                                  \
-  P(CorrBonusMaxLo, 256, 64, 600)        /* cap of the negative bonus */                                  \
-  P(CorrSingMul, 180, 0, 600)            /* bonus of the singular multi-cut per depth, /1024 */           \
+  P(CorrBonusMaxHi, 253, 64, 600)        /* cap of the positive bonus */                                  \
+  P(CorrBonusMaxLo, 259, 64, 600)        /* cap of the negative bonus */                                  \
+  P(CorrSingMul, 169, 0, 600)           /* bonus of the singular multi-cut per depth, /1024 */           \
   P(SingCorrDiv, 186725, 50000, 800000)  /* |signal| in the double/triple margins of the singular */      \
   /* 08/10/2026: the continuation term after the null move, formerly the constant 64049, is a lever. It serves the \
      SPSA CORR1: adding CorrCont6W the total correction grows (here it also enters RFP, LMR and the singular      \
      margins), so the weights must be rebalanced together and not one at a time as in the trial of 06/10.         \
      The SPSA searches the values together. */              \
-  P(CorrNoMoveW, 80695, 0, 200000)       /* continuation term after the null move */                      \
+  P(CorrNoMoveW, 79078, 0, 200000)      /* continuation term after the null move */                      \
   /* our techniques on top of the new search (04/10/2026), off = tree unchanged */                        \
   /* LEAN (28/10/2026 night, SPRT lean vs base 6+0.06 noHT [-1, 2]: +4.21 +- 2.79 over 15,194 games, H1, both     \
      sockets positive; the terms never passed an SPRT alone: KingShield -1.57, OutpostOrder +0.21, trio +0.39 on    \
      8.0, then valued by the 8.0 SPSAs; no long-TC retest by the author's decision): the six chess-knowledge         \
      terms of the quiet ordering at 0 (were KingShield 5371, OutpostOrder 4179, AttackOrder 5807, AttackOrderQ     \
      6371, PassedPush 3975, OutpostOrderB 1078). In the release the compiler removes their maps and tests: -1.5%   \
-     cycles per node in the middlegame, -2.4% in endgames (Xeon, PGO, xperf). Bench 219346 -> 273963. */          \
-  P(KingShield, 0, 0, 40000)                /* ordering malus for the pawn leaving the king's shield */   \
-  P(KingShieldNpm, 3600, 0, 8000)        /* ...only if the opponent has at least this non-pawn material */ \
-  P(OutpostOrder, 0, 0, 40000)              /* 08/10/2026 (user): ordering bonus for the knight going to an */ \
-                                         /* outpost (defended by a pawn, never attackable by pawns) */     \
-  P(OutpostSafe, 1, 0, 2)                /* 1: also without enemy bishops of the square's colour; 2: and without knights */ \
-  /* Ordering with chess knowledge (08/10/2026, user, after the outposts), OFF by default. AttackOrder            \
-     and AttackOrderQ: the idea of rewarding the quiet move that attacks from a safe square is known               \
-     elsewhere; here with a single rule: target = enemy piece (not pawn, not king)                                 \
-     heavier or undefended. In July, in the 7.0 search, -9.7 +- 10.4 over 1,290 games: retried on the new search.  \
-     PassedPush (passer push), OutpostOrderB (bishop outpost), BishopPairCapt (capture of a bishop of the pair)    \
-     are ours; PromoOrder (queen promotion first among the tactical moves) is common. */                            \
-  P(AttackOrder, 0, 0, 40000)               /* pawn, knight, bishop, rook attacking a target from a safe square */ \
-  P(AttackOrderQ, 0, 0, 40000)              /* ...the queen (undefended targets)                               */ \
-  /* AttackSafeSee (evening of 08/10/2026, check docs/audit_8.0/Y2_VERIFICA_ORDINAMENTO.md): with 0 the target       \
-     square must be free of any enemy attack, but the target almost always sees the square it is attacked from        \
-     (pawn on bishop, piece on queen: 40% of the attacks on heavier pieces never rewarded). With 1 the square must     \
-     not be attacked by lower-valued pieces and the exchange on the square must not lose material (SEE >= 0). The     \
-     SPRT of the trio (08/10, +0.39 +- 5.42) was with 0. */                                                           \
-  P(AttackSafeSee, 1, 0, 1)                                                                               \
-  P(PassedPush, 0, 0, 40000)                /* passed pawn advancing to a square that does not lose material */ \
-  P(PassedPushRank, 6, 4, 7)             /* ...from the (relative) rank PassedPushRank up                  */ \
-  P(OutpostOrderB, 0, 0, 40000)             /* bishop on an outpost (same mask as the knights)                */ \
+     cycles per node in the middlegame, -2.4% in endgames (Xeon, PGO, xperf). Bench 219346 -> 273963. The six terms  \
+     and their variants (AttackUp, AttackSafeSee, OutpostSafe, KingShieldNpm, PassedPushRank) were retired on       \
+     11/12/2026. PromoOrder (queen promotion first among the tactical moves) is common; BishopPairCapt is ours. */   \
   P(PromoOrder, 2412, 0, 40000)             /* queen promotion, added to the score of the tactical moves       */ \
   P(BishopPairCapt, 601, 0, 4000)          /* capture of a bishop when the opponent has the pair              */ \
   /* Audit X3 (08/10/2026, docs/audit_8.0/X3_DOVE_PERDIAMO.md), OFF by default: at 0 tree and timing identical.      \
@@ -810,21 +735,7 @@
   P(TmDefendMul, 500, 0, 1000)           /* BAKE 11/10/2026 (was 0, see the header): /1000, time x (1+Mul) in defence */ \
   P(TmDefendFrom, 178, 0, 2000)          /* root <= -From (178 ~ half a pawn)                              */ \
   P(TmDefendTo, 1424, 200, 4000)         /* ...and > -To (beyond it is lost: normal time)                  */ \
-  /* TmDefendClock: adopted at 1000 on 30/10/2026 evening, back to 0 the same night (author: "facciamo solo           \
-     TmSurpriseBehind"). Self-play 30+0.3 HT together with TmSurpriseBehind: -2.0 +- 7.0 / 2,114.                    */ \
-  P(TmDefendClock, 0, 0, 1000)           /* 30/10/2026, OFF: /1000, defence extra x (1 - k x relative clock deficit) */ \
-  P(TmDefendFade, 0, 0, 1000)            /* 30/10/2026, OFF: /1000 of the start clock below which the extra fades to 0 */ \
   P(TmEarlySave, 200, 0, 500)            /* BAKE 11/10/2026 (was 0): /1000, optimum share x (1-Save) with >= 24 pieces */ \
-  /* Idea F (13/10/2026, user): time per network expert. Optimum share x (1 + TmExpK/1000) according to the expert   \
-     of the root (net_phase: <=9, 10-15, 16-23, >=24 pieces), after TmEarlySave. 0 = unchanged. To be tried as a     \
-     REDISTRIBUTION (more time in endgames, less in the opening): in self-play the side that spends more wins. */      \
-  P(TmExp0, 0, -500, 1000)               /* 20/10: TMLOG data show the verdict stops a little early in endgames  */ \
-                                         /* (move changes later 4.9% vs 3.2-4.1%, least time). 300 on the endgame */ \
-                                         /* book, no draw adj, 10+0.1 noHT: +0.66 +- 2.16 over 5,226 (first 1,372 */ \
-                                         /* +3.55): neutral, back to 0 (user). Kept for the TM tuning.              */ \
-  P(TmExp1, 0, -500, 1000)                                                                                 \
-  P(TmExp2, 0, -500, 1000)                                                                                 \
-  P(TmExp3, 0, -500, 1000)                                                                                 \
   /* TmJumpGuard (11/10/2026, user, guard; OFF): if the root score rises with respect to the previous move          \
      by at least Guard PRINTED centipawns (units_to_cp, the scale seen in the GUI: +1.00 = 50% wins),                \
      falling does not drop below 1: no time cut on a suspicious jump. Tournament case 11/10, game 250 (audit         \
@@ -837,30 +748,28 @@
   P(TmJumpGuard, 209, 0, 2000)           /* printed cp of jump for the guard (0 = off)                      */ \
   P(HashDamp, 41, 0, 200)                /* BAKE 06/10/2026 (was 0, see the header): cutoff from a lower  */ \
                                          /* bound pushed towards beta (tenths)                           */ \
-  P(HashNearMiss, 0, 0, 400)            /* 12/10/2026, retry: entry one ply short, far below alpha      */ \
-  P(HashFiftyStep, 0, 0, 50)            /* ours (05/10/2026): the hash key carries the band of the fifty- */ \
-  P(HashFiftyFrom, 40, 0, 100)           /* move counter, one every Step plies above From (0 = off)      */ \
   P(PassedPushRed, 1125, 0, 4096)           /* endgames: less reduction and no pruning for the push of a */ \
   P(PassedPushNpm, 5133, 0, 12000)       /* passed pawn to the 6th/7th, below this non-pawn material     */ \
-  /* Our ideas of 04/10/2026 (docs/audit_8.0/M_STUDIO_IDEE_RICERCA.md), all OFF by default:                 \
-     at 0 the tree is identical (bench 141196) and in the release the code disappears. They are turned on one   \
-     at a time in the SPRTs of the plan (STATO_PROGETTO.md 4.0quinquies). Removed on 05/10/2026 because          \
-     negative (§3 of the state): 1 Disagree* (both signs), 4 PhaseEdgeCapMargin and PhaseEdgeImproving,         \
-     5 PassedReplyRed, 6 NmpVerifyDepthEnd/Npm, 10 LateBranch, and HashNearMiss. */                             \
-  P(DeepKnee, 16, 4, 40)                 /* idea 2 (ours, LTC): from this root depth...                  */ \
-  P(DeepSpan, 12, 1, 40)                 /* ...over these plies the weight of the Deep* terms rises from 0 to 1 */ \
-  P(DeepRfp, 0, -200, 200)               /* "deep" offsets (0 = off), searched by an SPSA LTC of ours    */ \
-  P(DeepFut, 0, -200, 200)                                                                                \
-  P(DeepLmr, 0, -2048, 2048)             /* /1024 of a ply */                                             \
-  P(DeepNmp, 0, -2048, 2048)             /* /1024 of a ply */                                             \
-  P(DeepSing, 0, -60, 60)                                                                                 \
-  /* Evening of 08/10/2026 (docs/audit_8.0/Y1_RICERCA_PROFONDA.md), for the SPSA DEEP1: DeepRfp now outside the cap   \
-     of the multiplier (inside, the cap triggered from depth 9 and the lever acted almost only one way); DeepNmp       \
-     continuous (rounding with the key bits, a fraction |v|/1024 of the nodes changes by one ply); three new levers    \
-     on the terms that grow in value with thinking time. All at 0 = tree unchanged. */                                 \
-  P(DeepHist, 0, -800, 800)              /* /1024: weight of the history in the reduced depth of futility */      \
-  P(DeepTtPv, 0, -2048, 2048)            /* /1024 of a ply: less reduction in ttPv nodes                  */      \
-  P(DeepExt, 0, -120, 120)               /* margins of the double and triple singular extensions          */      \
+  /* LMR terms of the 9.0 plan, groups S3, S7 and S8 (18/11/2026, written off; values from their joint SPSA, run   */ \
+  /* 20261118_115627 up to iteration ~1328 of 1500, vector = mean of iterations 1261-1309). In 1/1024 ply,         */ \
+  /* positive = less reduction (down to zero at most), negative = more; the block is in move_loop (13_search.inc). */ \
+  /*   LmrImpSlope  minus this * improvement / 64          LmrTtNone   no hash value at the node                    */ \
+  /*   LmrTtDeep    hash entry at least as deep as the node   LmrFewMoves  quiet moves, * max(0, 30 - moves) / 16     */ \
+  /*   LmrCheckLess checking moves                          LmrCutEarly cut node, move number <= 5                  */ \
+  /*   LmrCutCuts   cut node, the child had 3+ cutoffs      LmrCutEnd   cut node, endgame band (expert 0)           */ \
+  /*   RootAltLmr   root moves 2-3 of the previous iteration's order                                                 */ \
+  /* BAKE 25/11/2026 (author, accepted at 30k games without LLR closure): SPRT of the vector against all 0 at     */ \
+  /* 10+0.1, four parts pooled, +1.40 +- 1.93 over 30,268 games, LLR +1.76 of 2.94 (socket 0 -0.09, socket 1      */ \
+  /* +2.89). Kept as parameters for later tuning.                                                                    */ \
+  P(LmrImpSlope, 74, -1024, 1024)                                                                          \
+  P(LmrTtNone, 197, -2048, 2048)                                                                           \
+  P(LmrTtDeep, 200, -2048, 2048)                                                                           \
+  P(LmrFewMoves, 32, -1024, 1024)                                                                          \
+  P(LmrCheckLess, -68, -2048, 2048)                                                                        \
+  P(LmrCutEarly, 296, -2048, 2048)                                                                         \
+  P(LmrCutCuts, 80, -2048, 2048)                                                                           \
+  P(LmrCutEnd, -47, -2048, 2048)                                                                           \
+  P(RootAltLmr, -481, -4096, 4096)                                                                         \
   /* 10/10/2026, margins per network expert (ours; expert = piece band <=9, 10-15, 16-23, >=24, as               \
      net_phase): added to the reverse futility multiplier (RfpExp, base RfpMultBase 50) and to the margin of the     \
      quiet-move futility (FutExp). All at 0 = tree unchanged. BAKE EXP1 12/10/2026 (see the header): values of the   \
@@ -878,24 +787,6 @@
   P(LmrExp1, PSV(102, 0), -1536, 1536)   /* [EXP1 0->102] */                                              \
   P(LmrExp2, PSV(-6, 0), -1536, 1536)    /* [EXP1 0->-6] */                                               \
   P(LmrExp3, PSV(101, 0), -1536, 1536)   /* [EXP1 0->101] */                                              \
-  /* 13/10/2026 (user: "the margins add up, should they not replace them?"): LmrExp only shifts the level of the     \
-     reduction; LmrScaleExp also gives each expert the SLOPE: it scales the base reduction (log x log table,         \
-     window, LmrBase) in 1024ths before the other corrections. 0 = tree unchanged. -64/96/0/96 +1.11 +- 3.65 over    \
-     9,118 (8+0.08); LmrScaleExp1 -128 0.00 +- 6.03 over 3,160; under trial in the defence package (exp1fix). */      \
-  P(LmrScaleExp0, 0, -256, 256)          /* /1024: +102 = base reduction +10%                             */ \
-  P(LmrScaleExp1, 0, -256, 256)                                                                           \
-  P(LmrScaleExp2, 0, -256, 256)                                                                           \
-  P(LmrScaleExp3, 0, -256, 256)                                                                           \
-  P(Contempt, 0, 0, 200)                 /* idea 3: draw = -c for the root colour (rating-list Elo) */    \
-  /* DrawDefend (13/10/2026, user: "the dynamic draw when behind, you must implement it"). Measured against a reference \
-     (tools/defense_vs_engine.py): we hold 37% of the worse positions, the reference 51%. If the previous move closed            \
-     below -DrawDefendFrom, for the root colour the draw is worth up to +DrawDefend (linear ramp over                 \
-     DrawDefendSpan, full beyond): the search prefers the lines that simplify, repeat or reach a fortress.             \
-     It goes through contempt(), so it applies to repetitions, fifty moves, stalemate, insufficient material and       \
-     tablebases. Internal units (178 ~ half a pawn). 0 = off, tree unchanged. */                                       \
-  P(DrawDefend, 0, 0, 600)                                                                                \
-  P(DrawDefendFrom, 356, 0, 3000)        /* ~1 pawn                                                      */ \
-  P(DrawDefendSpan, 356, 1, 3000)        /* full bonus from ~2 pawns                                     */ \
   /* CLEANUP evening of 13/10/2026 (user: "push everything, except the dead code, which must go 100%"): CLOSED and   \
      off options, removed with their code; with the options off the tree was identical (bench 221809 before and      \
      after). Code in _backup/Triumviratus_8.0_pre_pulizia_morti_2026-10-13. Attempts and measurements                 \
@@ -918,7 +809,7 @@
   /* CLEANUP evening of 11/10/2026 (user: "clean the code if we are sure about removing things, documenting the      \
      attempt"): CLOSED and off options, removed with their branch; with the options off the tree was identical (bench \
      325747 before and after). Code in _backup/Triumviratus_8.0_pre_pulizia_2026-10-11. Attempts and measurements:    \
-     - AspDecisive (agent AE, PlentyChess/Viridithas: aspiration fail high decided without reducing the               \
+     - AspDecisive (agent AE, a known idea: aspiration fail high decided without reducing the                         \
        depth): +0.7 at 7,000 games UHO 8+0.08, flat.                                                                   \
      - ExclClean (AE: in the singular verification node no history from the eval difference and no razoring, RFP,    \
        ProbCut and hash cutoff): =3 -0.39 +- 3.46 over 10,764, flat.                                                   \
@@ -940,12 +831,8 @@
        cycles. Reports docs/audit_8.0/Z1_CONFINI_ESPERTI_CALIBRAZIONE.md, Z2_BLEND_COSTO.md,                          \
        BLEND_ESPERTI_CHIUSURA.md; code in _backup/Triumviratus_8.0_pre_rimozione_blend_2026-10-11. */                  \
   /* CorrPhase (BAKE 06/10/2026, see the header; idea 9, pawn/minor corrections separate per expert): option       */ \
-  /*     retired on 28/10/2026, the separation is fixed code (corr_phase_key, 09_history.inc).                     */ \
-  /* CorrPhaseQueen (17/10/2026, off = old tables): with CorrPhase on, eight regimes (piece band x queens on the  */ \
-  /* board) instead of four; same tables, different key (09_history.inc, corr_phase_key). Own SPRT before use.    */ \
-  P(CorrPhaseQueen, 0, 0, 1)                                                                               \
-  P(CorrFiftyStep, 0, 0, 50)             /* ours (05/10/2026): pawn and non-pawn correction separate     */ \
-                                         /* per band of the fifty-move counter (Step plies, 0 = off)     */ \
+  /*     retired on 28/10/2026 and re-exposed on 29/11/2026 for its reconfirmation (plan s.15.3; 0 = no salt).      */ \
+  P(CorrPhase, 1, 0, 1)                                                                                    \
   /* Audit of the core (05/10/2026): the adapters around the search (hash, SEE, null move, evaluation) reviewed   \
      one by one, each with an alternative form. */                                                                  \
   /* InsufMaterial: baked on 11/10/2026 and retired as an option (see the header). */                             \
@@ -955,29 +842,18 @@
   /* the promotion gain (see_holds in 11_queue.inc, see.cpp). SPRT on endgames at 8+0.08, non-regression.          */ \
   /* HashQsDepth, NullFiftyKeep, EvalRefadeBridge: baked on 06/10 (see the header) and retired as options the same  \
      evening (fixed code in 12_quiesce.inc and 09_history.inc). SeePinned stays an option (CorrPhase retired 28/10), \
-     candidate for an ablation at long TCs. */                                                                     \
-  /* "Long time" ramp (05/10/2026): the selectivity levers move from the RW1 value (tuned at 20+0.2, root ~15)        \
-     to the value of the SPSA LTC1 (40+0.4, root ~17) according to the root depth: weight 0 up to LtKnee, 1 from       \
-     LtKnee + LtSpan up, with no extrapolation beyond. The Lt are offsets from the base value: at 0 identical tree,   \
-     and in the release the code disappears. */                                                               \
-  P(LtKnee, 15, 4, 40)                                                                                     \
-  P(LtSpan, 2, 1, 20)                                                                                      \
-  P(LmrLogMulLt, 0, -1000, 1000)                                                                           \
-  P(RfpMaxDepthLt, 0, -10, 10)                                                                             \
-  P(NmpVerifyDepthLt, 0, -10, 10)                                                                          \
-  P(LmrNotImprovingLt, 0, -300, 300)                                                                       \
-  P(LmrOffsetLt, 0, -1500, 1500)                                                                           \
-  P(LmrAllNodeLt, 0, -400, 400)                                                                            \
-  P(LmrNoTTFullLt, 0, -1500, 1500)                                                                         \
-  P(NmpImprovingLt, 0, -100, 100)                                                                          \
-  P(QuietFutAlphaLt, 0, -200, 200)                                                                         \
+     candidate for an ablation at long TCs. NullFiftyKeep and EvalRefadeBridge re-exposed on 29/11/2026 for their    \
+     reconfirmation (plan s.15.3; 0 = the old rule), as RepCycleOther (the cycle filter, 10_order.inc). */            \
+  P(NullFiftyKeep, 1, 0, 1)                                                                                \
+  P(EvalRefadeBridge, 1, 0, 1)                                                                             \
+  P(RepCycleOther, 1, 0, 1)                                                                                \
   /* CODE CONSTANTS TURNED INTO PARAMETERS (evening of 12/10/2026, user: "everything as variables, frozen in the       \
      release"). They were numbers written in the search code.                                                         \
      Default = the old value: identical tree, bench unchanged.                                                        \
      In the release they are constexpr like the other parameters; in dev the table of the reciprocals of HistDiv* is \
      recomputed at every setoption (param_tables_refresh, 13_search.inc). They serve the SPSAs.                      \
      Limits of the statistics (09_history.inc, hist_learn) */                                                    \
-  P(HistLimQuiet, 7183, 2000, 20000)     /* quiet histories (butterfly, low ply, per expert)               */ \
+  P(HistLimQuiet, 7183, 2000, 10000)     /* quiet histories (max 10000: exactness of the low-ply reciprocal) */ \
   P(HistLimCapt, 10692, 3000, 30000)     /* capture history                                                */ \
   P(HistLimFollow, 30000, 8000, 32000)   /* continuation histories (int16: at most 32767)                  */ \
   /* Learner::followups (13_learn.inc): weight per distance 1..6 plies and factor by the number of distances already rewarding */ \
@@ -1034,7 +910,6 @@
   P(StatCont2W, 1093, 0, 4000)                                                                             \
   P(LmrAllDivBase, 268, 1, 1500)         /* r * LmrAllNode / (256*depth + Base) in all nodes             */ \
   P(FollowFhBonus, 1334, 0, 4000)        /* follow-up reward when the re-search confirms the fail high     */ \
-  P(FollowFhRed, 0, -200, 400)           /* ours (19/10): plus this per ply of reduction overcome, up to 8 */ \
   P(FollowFhMiss, 1334, -2000, 4000)     /* ours (19/10): reward when the re-search refutes it (old: same) */ \
   P(PvHashDepth, 1, 0, 4)                /* PV hash move: at least PvMinDepth plies if its entry is deeper */ \
   P(PvMinDepth, 1, 1, 3)                 /* than PvHashDepth (or holds a decided value)                    */ \
@@ -1067,20 +942,6 @@
   /* 12 s -3.05 +- 4.74, with the own ordering and RfLearnOwn -27.8 +- 14.7 over 602 (q37). The reduction stays the  */ \
   /* inherited formula; own terms enter it one at a time (OrdRedK, removed with the own ordering form). Code in       */ \
   /* _backup/Triumviratus_8.1_pre_rimozione_lmr_nostro_2026-10-22; tools redfit_engine.py and redout_fit.py keep the fits. */ \
-  /* Reduction levers of our own (19/10/2026, all off; 13_search.inc before neg_cap). Each lowers the reduction,   */ \
-  /* the sum stops at zero. Units 1/1024 ply: RdDisagree per 1024 of |psqt - positional| (up to 8), RdBoundCapt   */ \
-  /* once for a capture into another expert, RdKingDanger per attacked square next to our king (up to 4).          */ \
-  /* RdKingAtt (king-zone hits of the moved piece) REMOVED 28/10/2026: no positive value on 19/10.                  */ \
-  P(RdDisagree, 0, -1024, 1024)             /* 19/10/2026: 1024 -4.94 +- 6.16 (3,308, 8+0.08 HT, UHO), stopped. */ \
-                                            /* |psqt - positional| on game positions: median 239, 90% 961.      */ \
-  P(RdBoundCapt, 0, -3072, 3072)            /* 19/10/2026: 3072 +1.54 +- 5.89 (3,394, 8+0.08 HT, UHO). With     */ \
-                                            /* RdDisagree=-512: +0.75 +- 3.25 (11,652), lean, to be closed.     */ \
-  P(RdKingDanger, 0, -1024, 1024)                                                                            \
-  P(RdPawnBreak, 0, -3072, 3072)            /* once for a pawn break in a closed structure (>= 3 blocked).     */ \
-                                            /* CLOSED 19/10/2026: 2048 +0.19 +- 5.74 (3,724, 8+0.08 HT, UHO),  */ \
-                                            /* +0.61 +- 4.80 pooled with 7+0.07 (5,142); 3072 8moves -3.65.    */ \
-                                            /* Breaks occur in 6% of game positions, 30% of games; played      */ \
-                                            /* breaks almost unchanged (597 vs 569): the search finds them.    */ \
   /* end of the node (13_search.inc, node_close) */                                                           \
   P(TtMoveHistGood, 918, 0, 3000)        /* tt_move_hist: + if the best is the hash move, - otherwise     */ \
   P(TtMoveHistBad, 747, 0, 3000)                                                                           \
@@ -1105,13 +966,11 @@
   P(PrLate0, 9, 2, 30)     P(PrLate1, 9, 2, 30)     P(PrLate2, 9, 2, 30)     P(PrLate3, 9, 2, 30)                 \
   P(PrGain0, 1024, 256, 2048) P(PrGain1, 1024, 256, 2048) P(PrGain2, 1024, 256, 2048) P(PrGain3, 1024, 256, 2048) \
   P(PrCapt0, 892, 0, 3000) P(PrCapt1, 892, 0, 3000) P(PrCapt2, 892, 0, 3000) P(PrCapt3, 892, 0, 3000)             \
-  P(CorrLearnW, 1061, 0, 3000)           /* /1024: weight of the correction update at the end of the node  */ \
+  P(CorrLearnW, 1060, 0, 3000)          /* /1024: weight of the correction update at the end of the node  */ \
   /* Quiet-history pruning, divisor per depth 1..16 (13_search.inc make_hist_div, prune_quiet): our parabola       */ \
-  /*  HistDivMid + HistDivCurve*(d-8)^2/64 + HistDivSlope*(d-8)/8, times (1024 + HistDivScale + HistDivTilt*(d-8))   */ \
-  /*  /1024, clamped to [256, 8192]. Adopted with the P2 bake of 01/11/2026 (HistDivForm 1); the inherited 16-entry  */ \
-  /*  table HistDiv1-16 and the HistDivForm switch were removed the same day (source in _pre_rimozione_histdiv).     */ \
-  P(HistDivScale, 0, -512, 1024)                                                                           \
-  P(HistDivTilt, 0, -64, 64)                                                                               \
+  /*  HistDivMid + HistDivCurve*(d-8)^2/64 + HistDivSlope*(d-8)/8, clamped to [256, 8192]. Adopted with the P2 bake   */ \
+  /*  of 01/11/2026 (HistDivForm 1); the inherited 16-entry table HistDiv1-16 and the HistDivForm switch were removed */ \
+  /*  the same day (source in _pre_rimozione_histdiv).                                                               */ \
   P(HistDivMid, 3113, 1500, 6000)                                                                          \
   P(HistDivCurve, 355, -1000, 2000)                                                                        \
   P(HistDivSlope, 22, -800, 800)                                                                            \
@@ -1119,42 +978,15 @@
   /*  QsFhMix when the stand alone already fails high; QsStandMix for the value the node returns at the end.    */ \
   P(QsFhMix, 441, 0, 1024)                                                                                 \
   P(QsStandMix, 462, 0, 1024)                                                                              \
-  /* PIECE VALUES (28/10/2026, author: one value per piece per expert, replacing the inherited values everywhere;  */ \
-  /*  see.cpp): value = SeeVal<type> + C2Val<type><expert>, the expert that reads the owner's material. One table   */ \
-  /*  for the exchange evaluation, the futility and quiescence margins, the capture order, the threat terms, the    */ \
-  /*  material thresholds and the stat score of a capture (unit_value of the search is gone). Bases at the old     */ \
-  /*  table 208/781/825/1276/2538 (inherited values) and offsets at 0 = the old tree. The C2SeeReg switch (offsets   */ \
-  /*  in some places only) was removed: partial form +0.56 +- 5.19 over 4,352 games at 8+0.08 HT, neutral.          */ \
-  /*  BAKED 28/10/2026: the knight, bishop, rook and queen offsets measured on the final network (removal of every   */ \
-  /*  piece of 8,000 positions, match_moe/piece_values/REPORT_ALL_Plebis_finale.md), +0.35 +- 2.04 over 30,104 games */ \
-  /*  at 4+0.04 noHT on [-1, 2] (author's rule: H1 or positive at 30,000). Pawn offsets and pawn structure (below)  */ \
-  /*  on the new base: H0, -8.00 +- 4.06 over 7,688 games at the same conditions; they stay 0.                    */ \
-  /*  UNBAKED 28/10/2026 (author, for the pre-release): 8.1 vs 8.0 at 30+0.3 gave +10.7 +- 8.0 over 1,756 games   */ \
-  /*  with the offsets against +20.8 +- 9.4 for the 26-27/10 build without them; measured only at 4+0.04, so all  */ \
-  /*  offsets back to 0 (bench 219346). The measured vector stays as an SPSA start: N -182 0 -56 166 -5 10 27 11, */ \
-  /*  B -159 0 -72 243 -1 20 17 24, R 0 55 -21 0 57 26 -17 -28, Q 0 0 0 600 -120 -193 -43 46 (experts 0..7).        */ \
+  /* PIECE VALUES (see.cpp): one table for the exchange evaluation, the futility and quiescence margins, the       */ \
+  /*  capture order, the threat terms, the material thresholds and the stat score of a capture.                     */ \
+  /*  History: from 28/10/2026 each value also had an offset per network expert (C2Val, then ExpVal), the expert   */ \
+  /*  that reads the owner's material. On Consilium Plebis the offsets measured from the network were baked at      */ \
+  /*  4+0.04 and unbaked for the pre-release of 28/10 (weaker at 30+0.3). On Lex Hortensia (14/12/2026) three       */ \
+  /*  self-play tests of reasoned offsets were neutral (pawns in endgames, bishops over knights with few pieces,    */ \
+  /*  minors over rooks with a queen); the offsets, their 20 options and the tables of the thread were removed.     */ \
   P(SeeValP, 208, 100, 400) P(SeeValN, 781, 500, 1100) P(SeeValB, 825, 500, 1100)                          \
   P(SeeValR, 1276, 900, 1800) P(SeeValQ, 2538, 1800, 3400)                                                 \
-  P(C2ValP0, 0, -150, 150) P(C2ValP1, 0, -150, 150) P(C2ValP2, 0, -150, 150) P(C2ValP3, 0, -150, 150)      \
-  P(C2ValP4, 0, -150, 150) P(C2ValP5, 0, -150, 150) P(C2ValP6, 0, -150, 150) P(C2ValP7, 0, -150, 150)      \
-  P(C2ValN0, 0, -300, 300) P(C2ValN1, 0, -300, 300) P(C2ValN2, 0, -300, 300) P(C2ValN3, 0, -300, 300)      \
-  P(C2ValN4, 0, -300, 300) P(C2ValN5, 0, -300, 300) P(C2ValN6, 0, -300, 300) P(C2ValN7, 0, -300, 300)      \
-  P(C2ValB0, 0, -300, 300) P(C2ValB1, 0, -300, 300) P(C2ValB2, 0, -300, 300) P(C2ValB3, 0, -300, 300)      \
-  P(C2ValB4, 0, -300, 300) P(C2ValB5, 0, -300, 300) P(C2ValB6, 0, -300, 300) P(C2ValB7, 0, -300, 300)      \
-  P(C2ValR0, 0, -400, 400) P(C2ValR1, 0, -400, 400) P(C2ValR2, 0, -400, 400) P(C2ValR3, 0, -400, 400)      \
-  P(C2ValR4, 0, -400, 400) P(C2ValR5, 0, -400, 400) P(C2ValR6, 0, -400, 400) P(C2ValR7, 0, -400, 400)      \
-  P(C2ValQ0, 0, -800, 800) P(C2ValQ1, 0, -800, 800) P(C2ValQ2, 0, -800, 800) P(C2ValQ3, 0, -800, 800)      \
-  P(C2ValQ4, 0, -800, 800) P(C2ValQ5, 0, -800, 800) P(C2ValQ6, 0, -800, 800) P(C2ValQ7, 0, -800, 800)      \
-  /*  Pawn structure in the value of a pawn taken (see.h pawn_struct_adj, 28/10/2026), SEE units, 0 = old values: */ \
-  P(PawnIsoAdj, 0, -150, 150)            /* isolated (no own pawn on the side files)                     */  \
-  P(PawnDblAdj, 0, -150, 150)            /* doubled (another own pawn on its file)                       */  \
-  P(PawnSupAdj, 0, -150, 150)            /* supported (defended by an own pawn)                          */  \
-  P(PawnPassAdj, 0, -150, 200)           /* passed, on its 5th or 6th rank                               */  \
-  P(PawnR7Adj, 0, -100, 400)             /* on its 7th rank                                              */  \
-  /* Endgame rule (report R2, 18/10/2026): at the first quiescence ply called by the main search, quiet moves that */ \
-  /*  give check with SEE >= 0 are also searched when at most QsChecksPieces pieces are on the board (the quiesce */ \
-  /*  QCHK form of analysis mode). 0 = off, identical tree.                                                        */ \
-  P(QsChecksPieces, 0, 0, 32)                                                                              \
   /* C2 search ideas (21/10/2026, agent A): search levers that read what only Consilium Plebis gives (the expert of each */ \
   /*  perspective from the routing table of the net, the per-move expert change written by the make, the pawn-king   */ \
   /*  subnetwork). Code under TRIUMV_C2 in 09_history, 11_queue, 12_quiesce, 13_search: in other builds the options */ \
@@ -1209,12 +1041,12 @@
   /*     static-evaluation point, 1347 = par. Bench 21/10: |effect| mean 74, 27% of evaluations above 100.           */ \
   /*     C2ConvExpMax ("an expert thinks the endgame is winning"): the static evaluation enters the blend only when   */ \
   /*     both perspectives use a C2 expert <= C2ConvExpMax (0-3 = endgame experts, the opponent with at most a lone   */ \
-  /*     queen), so the push follows the opinion of an endgame expert; 7 = every expert (the first form).            */ \
+  /*     queen), so the push follows the opinion of an endgame expert; 5 = every expert of Lex (the first form).      */ \
   /*     The "ahead" rule is c2_conv_lean (consilium_bridge.h), shared with C2ConvW: ahead when blend > C2ConvMargin. */ \
   /*     Same judgement as C2ConvW: C2ConvEvalW 0, C2ConvPkSrc 1, C2ConvEffW 1024, C2ConvMargin = C2ConvFrom.        */ \
   P(C2ConvPkSrc, 0, 0, 1)                                                                                  \
   P(C2ConvEffW, 1024, 0, 8192)                                                                             \
-  P(C2ConvExpMax, 7, 0, 7)                                                                                 \
+  P(C2ConvExpMax, 5, 0, 5)                                                                                 \
   /*     C2ConvRoot (the author's idea, 21/10/2026 evening; OFF, SPRT pending): the judgement above costs ~11% of the */ \
   /*     cycles per node with the exact effect (xperf, middlegame). Here the network decides only at the root, with   */ \
   /*     the exact pawn-king effect (x C2ConvEffW, whatever C2ConvPkSrc says), the experts (C2ConvExpMax) and a value: */ \
@@ -1226,57 +1058,15 @@
   /*     move's expert, 2 = the pair of experts), as CorrPhase does for the corrections. 0 = one table as before.    */ \
   P(C2PawnHist, 0, 0, 2)                                                                                   \
   /*  5. Pawn-king volatility: d = change of the pawn-king skip (mover's view) made by a pawn or king move or a     */ \
-  /*     pawn capture, clamped to +-C2PkScale. Reduction (1/1024 ply at d = C2PkScale): C2PkRed signed (moves the     */ \
-  /*     subnetwork likes are reduced less, the others more), C2PkVol on |d|; C2PkOrder orders quiet pawn and king   */ \
-  /*     moves. In the bench |d| < 8 in 57% of these moves, < 16 in 84%, < 32 in 99% (network units): scale 32.       */ \
-  P(C2PkRed, 0, -3072, 3072)                                                                               \
-  P(C2PkVol, 0, -3072, 3072)                                                                               \
-  P(C2PkOrder, 0, -16384, 16384)                                                                           \
-  P(C2PkScale, 32, 4, 1024)                                                                                \
-  /*  5b. PkCrit (28/10/2026, ours; author: "the network values the pawns but the signal does not enter the search"):*/ \
-  /*     a node is decided by the pawn structure when the pawn-king subnetwork adds at least PkCritFrom to the        */ \
-  /*     positional output (|cn::pk_effect|, side to move, positional units; bench 21/10: mean 74, 27% above 100).   */ \
-  /*     Read only right after a fresh network evaluation of the node (one tail pass, nn_pk_effect_fresh); a node    */ \
-  /*     whose evaluation comes from the hash is not marked. In a marked node: PkCritRed = less reduction for every  */ \
-  /*     pawn move (1/1024 ply; positive down to zero at most, negative = more), PkCritPrune 1 = quiet pawn moves    */ \
-  /*     skip the quiet gate (history prune, futility, exchange test). Both 0 = off, identical tree.                 */ \
-  /*  5c. Pawn breaks (28/10/2026, ours; author: "implement something that changes the behaviour on pawn breaks and  */ \
-  /*     test it directly"). Study of 28/10 (match_moe/pawn_study, reference search at 20M nodes, partial): a           */ \
-  /*     break is the best move the search finds least (37.5% at depth 14, 50% at 20, settled only from depth 13.5)  */ \
-  /*     and the costliest to miss (61 cp), only 8 positions so far. A break = a quiet pawn push that attacks an enemy  */ \
-  /*     pawn from its new square, in any structure (RdPawnBreak, closed structures only, was neutral on 19/10).        */ \
-  /*     BreakOrder: ordering bonus of the quiet stage; BreakRed: less reduction (1/1024 ply, positive down to zero at  */ \
-  /*     most, negative = more); BreakPrune 1: breaks skip the quiet gate. All 0 = off, identical tree.               */ \
-  P(BreakOrder, 0, -16384, 16384)                                                                          \
-  P(BreakRed, 0, -3072, 3072)                                                                              \
-  P(BreakPrune, 0, 0, 1)                                                                                   \
-  /*  5d. Trust in the cuts by node type and by the side's standing (28/10/2026, ours; search-ideas agent, prunelog of */ \
-  /*     27/10, 3M nodes and 14.7M pruned moves each checked by a probe, match_moe/idee_ricerca_2026-10-28; STATO     */ \
-  /*     §0.2 C1-C4). All 0 = off, identical tree; to be tuned by a short SPSA, then SPRT. A high error ratio is not  */ \
-  /*     Elo by itself (RfpDisagree: x1.53 errors, -6.6 Elo).                                                         */ \
-  /*     RfpBehind/RfpBehindD/RfpBehindFrom: reverse futility of a side far behind (static < -700: wrong x2.1 / x2.9 / */ \
-  /*     x5.1 at depths 1-2 / 3-5 / 6-12); RfpAll: reverse futility in ALL nodes (x2.73 at every depth).              */ \
-  P(RfpBehind, 0, 0, 2048)                                                                                 \
-  P(RfpBehindD, 0, 0, 256)                                                                                 \
-  P(RfpBehindFrom, 150, 0, 1000)                                                                           \
-  P(RfpAll, 0, -100, 400)                                                                                  \
-  /*     Move pruning by node type (CUT wrong x1.8-2.3, ALL x0.4, every filter) and with static >= alpha (LMP x6.1,     */ \
-  /*     history prune x3.0, quiet exchange test x2.7). Positive = prune less. LMP threshold /1024 (LmpCut, -LmpAll,  */ \
-  /*     LmpAbove); history threshold per ply (HistCut, -HistAll, HistAbove); quiet futility margin (FutCut, -FutAll);*/ \
-  /*     quiet exchange test, extra loss accepted per ply when static >= alpha (SeeAbove); capture futility           */ \
-  /*     (CaptFutCut, -CaptFutAll).                                                                                  */ \
-  P(LmpCut, 0, -512, 2048) P(LmpAll, 0, -512, 2048) P(LmpAbove, 0, -512, 2048)                             \
-  P(HistCut, 0, -2000, 4000) P(HistAll, 0, -2000, 4000) P(HistAbove, 0, -2000, 4000)                       \
-  P(FutCut, 0, -200, 300) P(FutAll, 0, -200, 300)                                                          \
-  P(SeeAbove, 0, -40, 120)                                                                                 \
-  P(CaptFutCut, 0, -200, 300) P(CaptFutAll, 0, -200, 300)                                                  \
-  /*  5e. TbDrawSearch (28/10/2026, ours; evaluation-ideas agent, STATO §0.2 T8): a tablebase draw at the root with    */ \
-  /*     more than one drawing move: search among those moves (in-search probe off) instead of playing the DTZ move,  */ \
-  /*     to keep chances against an opponent without tablebases. 0 = the DTZ move at once (old behaviour).           */ \
-  P(TbDrawSearch, 0, 0, 1)                                                                                 \
-  P(PkCritFrom, 150, 0, 4000)                                                                              \
-  P(PkCritRed, 0, -3072, 3072)                                                                             \
-  P(PkCritPrune, 0, 0, 1)                                                                                  \
+  /*     pawn capture, clamped to +-PkScale. Reduction (1/1024 ply at d = PkScale): PkRed signed (moves the     */ \
+  /*     subnetwork likes are reduced less, the others more), PkVol on |d|. In the bench |d| < 8 in 57% of these   */ \
+  /*     moves, < 16 in 84%, < 32 in 99% (network units): scale 32. (PkOrder, the same d as a quiet ordering term,  */ \
+  /*     was retired on 13/12/2026: negative with Lex Hortensia at 4096.)                                            */ \
+  P(PkRed, 0, -3072, 3072)                                                                               \
+  P(PkVol, 0, -3072, 3072)                                                                               \
+  P(PkScale, 32, 4, 1024)                                                                                \
+  /*  5b-5d. (PkCrit, pawn breaks, the cheap ordering terms and the trust in the cuts by node type, all left off,      */ \
+  /*     were retired on 11/12/2026.)                                                                                 */ \
   /*  6. (C2NmpMask, no null move per expert, became NmpNpmFloor on 22/10/2026: it only read material.)             */ \
   /*  7. Asymmetric experts: the two perspectives use different experts (the routing table separates the material */ \
   /*     of the two sides): RFP margin plus C2AsymRfp (evaluation units), reduction minus C2AsymLmr (1/1024 ply).     */ \
@@ -1285,40 +1075,10 @@
   /* between one iteration and the next (14_deepen.inc) */                                                    \
   P(LowPlyFill, 102, -500, 500)          /* initial value of the low-ply history at every search            */ \
   P(QuietHistDecay, 729, 0, 1024)        /* /1024: quiet histories kept between moves                        */ \
-  /* --- C2 ordering (agent ORDER, 21/10/2026): ideas 5 and 6 of C2_IDEE_FABLE_2026-10-21. OFF by default; SPRT/SPSA */ \
-  /*  pending. Code under TRIUMV_C2 in 09_history.inc and 11_queue.inc; in other builds the options do nothing.       */ \
-  /*  Experts (block "C2 search ideas" above): e_us = expert of the side to move's perspective, which reads the        */ \
-  /*  OPPONENT's non-pawn material (0 = at most a minor ... 7 = 26-31); e_them reads OUR material on the same scale.  */ \
-  /*  5. Regime-gated chess-knowledge ordering. With C2OrdReg 1 each baked ordering term is multiplied by a scale     */ \
-  /*     per expert (/1024; 1024 = the term as it is, so C2OrdReg 1 with every scale at 1024 is the identical tree): */ \
-  /*     C2KsExp[e_us]      KingShield (our shelter matters when the opponent has attacking material);               */ \
-  /*     C2AtkExp[e_them]   AttackOrder, AttackOrderQ (our attacks matter when we have the material);                */ \
-  /*     C2PassExp[e_us]    PassedPush, PromoOrder (a passer runs when the opponent has little to stop it);          */ \
-  /*     C2MinorExp[e_them] OutpostOrder, OutpostOrderB, BishopPairCapt (whether we still have the minors).          */ \
-  /*     The reduction credits (PassedPushRed with PassedPushNpm) live in 13_search.inc: not gated here;   */ \
-  /*     c2_reg_scale (09_history.inc) serves them when they are.                                                     */ \
-  P(C2OrdReg, 0, 0, 1)                                                                                     \
-  P(C2KsExp0, 1024, 0, 4096) P(C2KsExp1, 1024, 0, 4096) P(C2KsExp2, 1024, 0, 4096)                        \
-  P(C2KsExp3, 1024, 0, 4096) P(C2KsExp4, 1024, 0, 4096) P(C2KsExp5, 1024, 0, 4096)                        \
-  P(C2KsExp6, 1024, 0, 4096) P(C2KsExp7, 1024, 0, 4096)                                                   \
-  P(C2AtkExp0, 1024, 0, 4096) P(C2AtkExp1, 1024, 0, 4096) P(C2AtkExp2, 1024, 0, 4096)                     \
-  P(C2AtkExp3, 1024, 0, 4096) P(C2AtkExp4, 1024, 0, 4096) P(C2AtkExp5, 1024, 0, 4096)                     \
-  P(C2AtkExp6, 1024, 0, 4096) P(C2AtkExp7, 1024, 0, 4096)                                                 \
-  P(C2PassExp0, 1024, 0, 4096) P(C2PassExp1, 1024, 0, 4096) P(C2PassExp2, 1024, 0, 4096)                  \
-  P(C2PassExp3, 1024, 0, 4096) P(C2PassExp4, 1024, 0, 4096) P(C2PassExp5, 1024, 0, 4096)                  \
-  P(C2PassExp6, 1024, 0, 4096) P(C2PassExp7, 1024, 0, 4096)                                               \
-  P(C2MinorExp0, 1024, 0, 4096) P(C2MinorExp1, 1024, 0, 4096) P(C2MinorExp2, 1024, 0, 4096)               \
-  P(C2MinorExp3, 1024, 0, 4096) P(C2MinorExp4, 1024, 0, 4096) P(C2MinorExp5, 1024, 0, 4096)               \
-  P(C2MinorExp6, 1024, 0, 4096) P(C2MinorExp7, 1024, 0, 4096)                                             \
-  /*  6. Structure history: a quiet-move history [piece][to] keyed by the pawn-king signature of Consilium Plebis (the    */ \
-  /*     signs of the C2StructHistBits most variable pawn-king outputs against their medians, side to move's view;   */ \
-  /*     cache hit only, the subnetwork is never run for it: a miss gives no term and no update). Ordering only      */ \
-  /*     (score_quiets: + C2StructHistW/1024 x entry); learned with the other quiet histories (x C2StructHistUpd     */ \
-  /*     /1024, pawn-history limit, gravity of the node) while C2StructHistW is not 0. One table shared by the       */ \
-  /*     threads, 4096 x 12 x 64 int16 = 6 MB on large pages, allocated in C2 builds only.                           */ \
-  P(C2StructHistW, 0, -4096, 4096)                                                                         \
-  P(C2StructHistUpd, 1024, 0, 4096)                                                                        \
-  P(C2StructHistBits, 12, 1, 12)                                                                           \
+  /* --- C2 ordering (agent ORDER, 21/10/2026): ideas 5 and 6 of C2_IDEE_FABLE_2026-10-21, both retired. 5, the     */ \
+  /*  regime-gated scales of the chess-knowledge ordering (C2OrdReg, C2Ks/Atk/Pass/MinorExp), on 13/12/2026. 6, a    */ \
+  /*  quiet history keyed by the signs of the pawn-king outputs (PkHistW, PkHistUpd, PkHistBits), on 13/12/2026:   */ \
+  /*  level with Lex Hortensia at weight 1024 and at 2048.                                                         */ \
   P(TmEffortLo, 82932, 40000, 100000)    /* share of the nodes on the best move (x100000): time ramp      */ \
   P(TmEffortHi, 101788, 60000, 140000)                                                                     \
   /* time management (in thousandths) */                                                                  \
@@ -1327,7 +1087,6 @@
   P(TmFallIter, 114, 0, 400)                                                                              \
   P(TmInstabBase, 1091, 500, 2000)                                                                        \
   P(TmInstabMul, 2120, 0, 5000)                                                                           \
-  P(TmFenPly, 0, 0, 1)                   /* 1: game ply = move number of the FEN + moves played           */ \
   /* Expected reply (ours, 05/10/2026, user's idea): if the opponent plays the reply of our principal variation,    \
      the hash is already warm and the move we had foreseen usually holds. The time for the move is reduced, but    \
      only when the search has found again the previous depth (minus TmExpectDepth), the best move is the expected  \
@@ -1344,13 +1103,6 @@
      40+0.4 (+6.23 +- 6.75 over 2,174, from the PGNs +0.35-0.4 ply on the moves after a surprise). If it enters an SPSA \
      it must be tuned AT THE TARGET TC (long), or kept fixed: at short TC the SPSA would push it towards 1000. */     \
   P(TmSurpriseScale, 1200, 1000, 2000)   /* BAKE 05/10/2026 (was 1000, see the header): x1.2 after a surprise */ \
-  /* Threshold (05/10/2026, user): the surprise counts only while the clock is still above this percentage of        \
-     the one at the start of the game. With little time one cannot stop and think: play at the optimum time. At       \
-     16+0.16 without threshold, x1.2: +0.7 +- 9.0 over 1,480 games (from the PGNs: surprises ~25% of the moves up to  \
-     move 50, 52% in endgames, where the clock is shorter). With threshold 40 and x1.6 (one ply more on surprises) at  \
-     20+0.2: -10.1 +- 7.5 over 1,998 games, closed: the time taken in the middlegame costs more than it returns.       \
-     0 = always. */                                                                                                   \
-  P(TmSurpriseClock, 0, 0, 100)          /* % of the starting clock below which the surprise is silent */  \
   /* TmSurpriseBehind (30/10/2026, author: "se siamo sopra pensa di piu' in caso di sorpresa, se siamo sotto la       \
      disattiva"): the surprise is silent while our clock is behind the opponent's by more than this share of theirs  \
      (/1000); 1 = any deficit above 0.1%. Replay of 8 lost games (573 moves, match_moe/rigioca_tempo.py): in defence  \
@@ -1361,16 +1113,6 @@
      che non perde, ma almeno risolviamo un po' quel problema"): neutral, and it removes part of the clock spent while  \
      behind. 0 = the old rule (surprise whatever the clock).                                                          */ \
   P(TmSurpriseBehind, 1, 0, 1000)        /* /1000: relative clock deficit beyond which the surprise is silent */ \
-  /* Graded surprise (09/10/2026, proposal 5 of the novelties register, user: "develop it and keep it off"). The     \
-     surprise rule is yes/no; here the extra time depends on how much the unexpected reply changed the game: d =     \
-     score expected at the end of the previous search (same perspective, two plies later) minus the root score at    \
-     this iteration. Weight w = clamp(1 + d / TmSurpriseGrade, 0, 2): d = 0 -> w = 1 (as today); the opponent found  \
-     something (d = +Grade) -> w = 2, double extra time; the opponent erred (d = -Grade) -> w = 0, no extra time.     \
-     Time x (1 + (TmSurpriseScale/1000 - 1) x w). Recomputed at every iteration, like TmExpect*. The rank of the      \
-     reply among the opponent's moves is not known (the search orders only our root moves): the score is the         \
-     available measure. 0 = off (yes/no rule). To be measured at 40+0.4, where the surprise paid off; trial value     \
-     300 internal units (~85 cp). */                                                                                  \
-  P(TmSurpriseGrade, 0, 0, 2000)         /* internal units: d for the double weight (0 = off)              */  \
   P(TmBehindMul, 600, 0, 2000)           /* /1000 (07/10/2026, user's idea): with less clock than the          */ \
                                          /* opponent the optimum shrinks by TmBehindMul x relative deficit   */ \
                                          /* ((us - them) / (us + them), only if negative); 0 = off           */ \
@@ -1403,7 +1145,16 @@
   P(TmTransMul, 500, 0, 2000)            /* /1000 (20/10/2026, ours): more time when the PV trades into another expert. */ \
                                          /* BAKED 20/10 at 500 (user): +2.35 +- 4.21 over 5,758 (10+0.1 noHT), ~1% of moves */ \
   P(TmTransPlies, 4, 1, 12)              /* PV moves whose captures are counted */ \
-  P(TmTransRest, 0, 0, 500)              /* /1000: time given back by the other moves (keeps self-play level) */ \
+  /* TmCplx (09/11/2026, OFF; a known idea in our form). The root's static evaluation and the score of the           */ \
+  /* search disagree: the position holds more than the network sees, so the move gets more time; when they agree it */ \
+  /* gets less. gap = |score - static| in printed centipawns, counted in full from iteration TmCplxDepth on and cut  */ \
+  /* at TmCplxCap; the time is multiplied by (TmCplxBase + TmCplxScale * gap / TmCplxCap) / 1000. TmCplxScale 0 =    */ \
+  /* off, identical timing. TmCplxBase is to be set so that the mean factor is 1 (the measurement build prints it):  */ \
+  /* a time lever is compared at equal total time.                                                                  */ \
+  P(TmCplxScale, 0, 0, 1500)             /* /1000: weight of the gap (0 = off) */ \
+  P(TmCplxBase, 750, 300, 1000)          /* /1000: factor with no gap */ \
+  P(TmCplxCap, 80, 20, 400)              /* printed centipawns: the gap counts up to here */ \
+  P(TmCplxDepth, 16, 4, 40)              /* iteration from which the gap counts in full */ \
   /* C2 ideas outside the search loop (21/10/2026, agent B). Read only by Consilium Plebis builds (-DTRIUMV_C2): without   */ \
   /*  it the options exist and do nothing. Every lever at default = identical behaviour (C2 bench 329525 ep19, 336968 ep22). */ \
   /*  OFF by default; SPRT pending for each. Code: 06_nndirty.inc (C2 signals), 09_history.inc (corrections),        */ \
@@ -1436,8 +1187,6 @@
   P(C2EvalExp3, 0, -256, 256)                                                                              \
   P(C2EvalExp4, 0, -256, 256)                                                                              \
   P(C2EvalExp5, 0, -256, 256)                                                                              \
-  P(C2EvalExp6, 0, -256, 256)                                                                              \
-  P(C2EvalExp7, 0, -256, 256)                                                                              \
   P(C2StmOffset, 0, -64, 64)             /* 26/10/2026, OFF: subtracted from the C2 static evaluation (network    */ \
                                          /* units, side to move). The side-to-move offset against Consilium jumps */ \
                                          /* +4..+19 between exports (C2_SCALA); exports above +16 scored 4-8 Elo  */ \
@@ -1455,88 +1204,62 @@
   P(EgScaleOcb, 100, 20, 120)            /* K + pawns + one bishop each, opposite colours                         */ \
   P(EgScaleRook, 100, 20, 120)           /* K + pawns + rooks only, both sides with a rook                        */ \
   P(EgScaleWing, 100, 20, 120)           /* pawns on one wing only (none on files a-c or none on f-h), otherwise  */ \
-  /* C2Regime (26/10/2026, OFF, closed): the per-band tables chosen by the C2 expert alone (slot = the most         */ \
-  /* common piece band of the expert) gave -5.0 +- 6.1 over 3,476 games at 60k nodes on ep443 (stopped by the       */ \
-  /* author): the losses sat where an expert spans two bands (9-16 and 25-28 pieces), i.e. where the pawns          */ \
-  /* decide the band. Replaced by C2Cells.                                                                          */ \
-  /* C2Cells (26/10/2026, ours, OFF): one regime system for the search, cells = C2 expert of the side to move       */ \
-  /* (C2ExpSide as for the C2 tables) x pawn-structure class: 0 few pawns (<= 6 in total), 1 closed (>= 3 rams),    */ \
-  /* 2 a passed pawn on either side, 3 normal (09_history.inc, c2_pawn_class). With 1, every table indexed by       */ \
-  /* the piece band of Consilium (RfpExp, FutExp, LmrExp, NmpExp, RazorExp, ProbCutExp, CaptFut/SeeExp,             */ \
-  /* LmpExp, LmrScale, LmrRankMix, Hl*, RfpDisThr, StGood, HeMain/HeCont, quiescence, CorrGain, CorrPhase,          */ \
-  /* CorrExpertW, ThreatBalW) reads the slot C2CellBand<e><p> of the cell; default slots: the most common           */ \
-  /* piece band of each cell over 49,594 match positions with the ep443 routing (76.6% agreement with the           */ \
-  /* band, against about 66% for the expert alone). On top, offsets per cell (C2c<family><e><p>, 0 = none)          */ \
-  /* for reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring, ProbCut             */ \
-  /* margin and move count (/1024): the levers of the SPSA on the final network.                                    */ \
-  /* C2Cells 1 = tables by cell, corrections keyed by the cell's slot (4 keys); 2 = corrections keyed by cell (32).   */ \
-  /* 2 lost -21.3 +- 16.8 / 458 at 60k nodes (26/10). The OFFSETS C2c* do not need C2Cells (author, 26/10: split    */ \
-  /* byte-identical): they add to the piece-band tables, any offset not 0 turns the cells on, all 0 = identical tree.*/ \
-  P(C2Cells, 0, 0, 2)                                                                                                 \
-  P(C2CellBand00, 0, 0, 3) P(C2CellBand01, 1, 0, 3) P(C2CellBand02, 1, 0, 3) P(C2CellBand03, 1, 0, 3)                 \
-  P(C2CellBand10, 0, 0, 3) P(C2CellBand11, 1, 0, 3) P(C2CellBand12, 1, 0, 3) P(C2CellBand13, 1, 0, 3)                 \
-  P(C2CellBand20, 1, 0, 3) P(C2CellBand21, 2, 0, 3) P(C2CellBand22, 1, 0, 3) P(C2CellBand23, 1, 0, 3)                 \
-  P(C2CellBand30, 0, 0, 3) P(C2CellBand31, 2, 0, 3) P(C2CellBand32, 1, 0, 3) P(C2CellBand33, 1, 0, 3)                 \
-  P(C2CellBand40, 1, 0, 3) P(C2CellBand41, 2, 0, 3) P(C2CellBand42, 2, 0, 3) P(C2CellBand43, 2, 0, 3)                 \
-  P(C2CellBand50, 1, 0, 3) P(C2CellBand51, 2, 0, 3) P(C2CellBand52, 2, 0, 3) P(C2CellBand53, 2, 0, 3)                 \
-  P(C2CellBand60, 2, 0, 3) P(C2CellBand61, 3, 0, 3) P(C2CellBand62, 2, 0, 3) P(C2CellBand63, 3, 0, 3)                 \
-  P(C2CellBand70, 2, 0, 3) P(C2CellBand71, 3, 0, 3) P(C2CellBand72, 3, 0, 3) P(C2CellBand73, 3, 0, 3)                 \
-  P(C2cRfp00, 0, -40, 40) P(C2cRfp01, 0, -40, 40) P(C2cRfp02, 0, -40, 40) P(C2cRfp03, 0, -40, 40)                     \
-  P(C2cRfp10, 0, -40, 40) P(C2cRfp11, 0, -40, 40) P(C2cRfp12, 0, -40, 40) P(C2cRfp13, 0, -40, 40)                     \
-  P(C2cRfp20, 0, -40, 40) P(C2cRfp21, 0, -40, 40) P(C2cRfp22, 0, -40, 40) P(C2cRfp23, 0, -40, 40)                     \
-  P(C2cRfp30, 0, -40, 40) P(C2cRfp31, 0, -40, 40) P(C2cRfp32, 0, -40, 40) P(C2cRfp33, 0, -40, 40)                     \
-  P(C2cRfp40, 0, -40, 40) P(C2cRfp41, 0, -40, 40) P(C2cRfp42, 0, -40, 40) P(C2cRfp43, 0, -40, 40)                     \
-  P(C2cRfp50, 0, -40, 40) P(C2cRfp51, 0, -40, 40) P(C2cRfp52, 0, -40, 40) P(C2cRfp53, 0, -40, 40)                     \
-  P(C2cRfp60, 0, -40, 40) P(C2cRfp61, 0, -40, 40) P(C2cRfp62, 0, -40, 40) P(C2cRfp63, 0, -40, 40)                     \
-  P(C2cRfp70, 0, -40, 40) P(C2cRfp71, 0, -40, 40) P(C2cRfp72, 0, -40, 40) P(C2cRfp73, 0, -40, 40)                     \
-  P(C2cFut00, 0, -200, 200) P(C2cFut01, 0, -200, 200) P(C2cFut02, 0, -200, 200) P(C2cFut03, 0, -200, 200)             \
-  P(C2cFut10, 0, -200, 200) P(C2cFut11, 0, -200, 200) P(C2cFut12, 0, -200, 200) P(C2cFut13, 0, -200, 200)             \
-  P(C2cFut20, 0, -200, 200) P(C2cFut21, 0, -200, 200) P(C2cFut22, 0, -200, 200) P(C2cFut23, 0, -200, 200)             \
-  P(C2cFut30, 0, -200, 200) P(C2cFut31, 0, -200, 200) P(C2cFut32, 0, -200, 200) P(C2cFut33, 0, -200, 200)             \
-  P(C2cFut40, 0, -200, 200) P(C2cFut41, 0, -200, 200) P(C2cFut42, 0, -200, 200) P(C2cFut43, 0, -200, 200)             \
-  P(C2cFut50, 0, -200, 200) P(C2cFut51, 0, -200, 200) P(C2cFut52, 0, -200, 200) P(C2cFut53, 0, -200, 200)             \
-  P(C2cFut60, 0, -200, 200) P(C2cFut61, 0, -200, 200) P(C2cFut62, 0, -200, 200) P(C2cFut63, 0, -200, 200)             \
-  P(C2cFut70, 0, -200, 200) P(C2cFut71, 0, -200, 200) P(C2cFut72, 0, -200, 200) P(C2cFut73, 0, -200, 200)             \
-  P(C2cLmr00, 0, -1536, 1536) P(C2cLmr01, 0, -1536, 1536) P(C2cLmr02, 0, -1536, 1536) P(C2cLmr03, 0, -1536, 1536)     \
-  P(C2cLmr10, 0, -1536, 1536) P(C2cLmr11, 0, -1536, 1536) P(C2cLmr12, 0, -1536, 1536) P(C2cLmr13, 0, -1536, 1536)     \
-  P(C2cLmr20, 0, -1536, 1536) P(C2cLmr21, 0, -1536, 1536) P(C2cLmr22, 0, -1536, 1536) P(C2cLmr23, 0, -1536, 1536)     \
-  P(C2cLmr30, 0, -1536, 1536) P(C2cLmr31, 0, -1536, 1536) P(C2cLmr32, 0, -1536, 1536) P(C2cLmr33, 0, -1536, 1536)     \
-  P(C2cLmr40, 0, -1536, 1536) P(C2cLmr41, 0, -1536, 1536) P(C2cLmr42, 0, -1536, 1536) P(C2cLmr43, 0, -1536, 1536)     \
-  P(C2cLmr50, 0, -1536, 1536) P(C2cLmr51, 0, -1536, 1536) P(C2cLmr52, 0, -1536, 1536) P(C2cLmr53, 0, -1536, 1536)     \
-  P(C2cLmr60, 0, -1536, 1536) P(C2cLmr61, 0, -1536, 1536) P(C2cLmr62, 0, -1536, 1536) P(C2cLmr63, 0, -1536, 1536)     \
-  P(C2cLmr70, 0, -1536, 1536) P(C2cLmr71, 0, -1536, 1536) P(C2cLmr72, 0, -1536, 1536) P(C2cLmr73, 0, -1536, 1536)     \
-  P(C2cNmp00, 0, -200, 200) P(C2cNmp01, 0, -200, 200) P(C2cNmp02, 0, -200, 200) P(C2cNmp03, 0, -200, 200)             \
-  P(C2cNmp10, 0, -200, 200) P(C2cNmp11, 0, -200, 200) P(C2cNmp12, 0, -200, 200) P(C2cNmp13, 0, -200, 200)             \
-  P(C2cNmp20, 0, -200, 200) P(C2cNmp21, 0, -200, 200) P(C2cNmp22, 0, -200, 200) P(C2cNmp23, 0, -200, 200)             \
-  P(C2cNmp30, 0, -200, 200) P(C2cNmp31, 0, -200, 200) P(C2cNmp32, 0, -200, 200) P(C2cNmp33, 0, -200, 200)             \
-  P(C2cNmp40, 0, -200, 200) P(C2cNmp41, 0, -200, 200) P(C2cNmp42, 0, -200, 200) P(C2cNmp43, 0, -200, 200)             \
-  P(C2cNmp50, 0, -200, 200) P(C2cNmp51, 0, -200, 200) P(C2cNmp52, 0, -200, 200) P(C2cNmp53, 0, -200, 200)             \
-  P(C2cNmp60, 0, -200, 200) P(C2cNmp61, 0, -200, 200) P(C2cNmp62, 0, -200, 200) P(C2cNmp63, 0, -200, 200)             \
-  P(C2cNmp70, 0, -200, 200) P(C2cNmp71, 0, -200, 200) P(C2cNmp72, 0, -200, 200) P(C2cNmp73, 0, -200, 200)             \
-  P(C2cRaz00, 0, -400, 400) P(C2cRaz01, 0, -400, 400) P(C2cRaz02, 0, -400, 400) P(C2cRaz03, 0, -400, 400)             \
-  P(C2cRaz10, 0, -400, 400) P(C2cRaz11, 0, -400, 400) P(C2cRaz12, 0, -400, 400) P(C2cRaz13, 0, -400, 400)             \
-  P(C2cRaz20, 0, -400, 400) P(C2cRaz21, 0, -400, 400) P(C2cRaz22, 0, -400, 400) P(C2cRaz23, 0, -400, 400)             \
-  P(C2cRaz30, 0, -400, 400) P(C2cRaz31, 0, -400, 400) P(C2cRaz32, 0, -400, 400) P(C2cRaz33, 0, -400, 400)             \
-  P(C2cRaz40, 0, -400, 400) P(C2cRaz41, 0, -400, 400) P(C2cRaz42, 0, -400, 400) P(C2cRaz43, 0, -400, 400)             \
-  P(C2cRaz50, 0, -400, 400) P(C2cRaz51, 0, -400, 400) P(C2cRaz52, 0, -400, 400) P(C2cRaz53, 0, -400, 400)             \
-  P(C2cRaz60, 0, -400, 400) P(C2cRaz61, 0, -400, 400) P(C2cRaz62, 0, -400, 400) P(C2cRaz63, 0, -400, 400)             \
-  P(C2cRaz70, 0, -400, 400) P(C2cRaz71, 0, -400, 400) P(C2cRaz72, 0, -400, 400) P(C2cRaz73, 0, -400, 400)             \
-  P(C2cPcut00, 0, -200, 200) P(C2cPcut01, 0, -200, 200) P(C2cPcut02, 0, -200, 200) P(C2cPcut03, 0, -200, 200)         \
-  P(C2cPcut10, 0, -200, 200) P(C2cPcut11, 0, -200, 200) P(C2cPcut12, 0, -200, 200) P(C2cPcut13, 0, -200, 200)         \
-  P(C2cPcut20, 0, -200, 200) P(C2cPcut21, 0, -200, 200) P(C2cPcut22, 0, -200, 200) P(C2cPcut23, 0, -200, 200)         \
-  P(C2cPcut30, 0, -200, 200) P(C2cPcut31, 0, -200, 200) P(C2cPcut32, 0, -200, 200) P(C2cPcut33, 0, -200, 200)         \
-  P(C2cPcut40, 0, -200, 200) P(C2cPcut41, 0, -200, 200) P(C2cPcut42, 0, -200, 200) P(C2cPcut43, 0, -200, 200)         \
-  P(C2cPcut50, 0, -200, 200) P(C2cPcut51, 0, -200, 200) P(C2cPcut52, 0, -200, 200) P(C2cPcut53, 0, -200, 200)         \
-  P(C2cPcut60, 0, -200, 200) P(C2cPcut61, 0, -200, 200) P(C2cPcut62, 0, -200, 200) P(C2cPcut63, 0, -200, 200)         \
-  P(C2cPcut70, 0, -200, 200) P(C2cPcut71, 0, -200, 200) P(C2cPcut72, 0, -200, 200) P(C2cPcut73, 0, -200, 200)         \
-  P(C2cLmp00, 0, -1024, 1024) P(C2cLmp01, 0, -1024, 1024) P(C2cLmp02, 0, -1024, 1024) P(C2cLmp03, 0, -1024, 1024)     \
-  P(C2cLmp10, 0, -1024, 1024) P(C2cLmp11, 0, -1024, 1024) P(C2cLmp12, 0, -1024, 1024) P(C2cLmp13, 0, -1024, 1024)     \
-  P(C2cLmp20, 0, -1024, 1024) P(C2cLmp21, 0, -1024, 1024) P(C2cLmp22, 0, -1024, 1024) P(C2cLmp23, 0, -1024, 1024)     \
-  P(C2cLmp30, 0, -1024, 1024) P(C2cLmp31, 0, -1024, 1024) P(C2cLmp32, 0, -1024, 1024) P(C2cLmp33, 0, -1024, 1024)     \
-  P(C2cLmp40, 0, -1024, 1024) P(C2cLmp41, 0, -1024, 1024) P(C2cLmp42, 0, -1024, 1024) P(C2cLmp43, 0, -1024, 1024)     \
-  P(C2cLmp50, 0, -1024, 1024) P(C2cLmp51, 0, -1024, 1024) P(C2cLmp52, 0, -1024, 1024) P(C2cLmp53, 0, -1024, 1024)     \
-  P(C2cLmp60, 0, -1024, 1024) P(C2cLmp61, 0, -1024, 1024) P(C2cLmp62, 0, -1024, 1024) P(C2cLmp63, 0, -1024, 1024)     \
-  P(C2cLmp70, 0, -1024, 1024) P(C2cLmp71, 0, -1024, 1024) P(C2cLmp72, 0, -1024, 1024) P(C2cLmp73, 0, -1024, 1024)     \
+  /* CELLS (26/10/2026, ours): cell = expert of the side to move (C2ExpSide) x pawn-structure class:               */ \
+  /*  0 few pawns (<= 6 in total), 1 closed (>= 3 rams), 2 a passed pawn on either side, 3 normal (09_history.inc, */ \
+  /*  pawn_class). With Lex Hortensia the expert of the side to move is set by the opponent's pieces: 0 none or a  */ \
+  /*  lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook with three  */ \
+  /*  or four minors, 5 a queen with other pieces; 24 cells. Offsets per cell, Cell<family><e><p>, added to the    */ \
+  /*  piece-band tables: reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring,    */ \
+  /*  ProbCut margin and move count (/1024). All 0 = the identical tree (the node does not compute its cell).      */ \
+  /*  History: C2Regime (the per-band tables chosen by the expert alone, -5.0 +- 6.1 / 3,476 at 60k nodes) and     */ \
+  /*  C2Cells (the same tables chosen by the cell through a map C2CellBand; with corrections keyed by cell         */ \
+  /*  -21.3 +- 16.8 / 458; the slots alone were never measured) were closed on Consilium Plebis. On 14/12/2026 the */ \
+  /*  switch C2Cells and its map, built from the Plebis routing, were removed, the offsets renamed from C2c, cut   */ \
+  /*  to the six experts of Lex Hortensia (were 8). On 15/12/2026 the null-move floor +60 in the cells few pawns x */ \
+  /*  experts 0-2 (CellNmp00/10/20; fewer null moves where zugzwang is likely) was adopted at +0.67 +- 1.42 over   */ \
+  /*  16,492 games on 12-18 men endgames without adjudication, both sockets above 0: the node computes its cell.   */ \
+  P(CellRfp00, 0, -40, 40) P(CellRfp01, 0, -40, 40) P(CellRfp02, 0, -40, 40) P(CellRfp03, 0, -40, 40)                 \
+  P(CellRfp10, 0, -40, 40) P(CellRfp11, 0, -40, 40) P(CellRfp12, 0, -40, 40) P(CellRfp13, 0, -40, 40)                 \
+  P(CellRfp20, 0, -40, 40) P(CellRfp21, 0, -40, 40) P(CellRfp22, 0, -40, 40) P(CellRfp23, 0, -40, 40)                 \
+  P(CellRfp30, 0, -40, 40) P(CellRfp31, 0, -40, 40) P(CellRfp32, 0, -40, 40) P(CellRfp33, 0, -40, 40)                 \
+  P(CellRfp40, 0, -40, 40) P(CellRfp41, 0, -40, 40) P(CellRfp42, 0, -40, 40) P(CellRfp43, 0, -40, 40)                 \
+  P(CellRfp50, 0, -40, 40) P(CellRfp51, 0, -40, 40) P(CellRfp52, 0, -40, 40) P(CellRfp53, 0, -40, 40)                 \
+  P(CellFut00, 0, -200, 200) P(CellFut01, 0, -200, 200) P(CellFut02, 0, -200, 200) P(CellFut03, 0, -200, 200)         \
+  P(CellFut10, 0, -200, 200) P(CellFut11, 0, -200, 200) P(CellFut12, 0, -200, 200) P(CellFut13, 0, -200, 200)         \
+  P(CellFut20, 0, -200, 200) P(CellFut21, 0, -200, 200) P(CellFut22, 0, -200, 200) P(CellFut23, 0, -200, 200)         \
+  P(CellFut30, 0, -200, 200) P(CellFut31, 0, -200, 200) P(CellFut32, 0, -200, 200) P(CellFut33, 0, -200, 200)         \
+  P(CellFut40, 0, -200, 200) P(CellFut41, 0, -200, 200) P(CellFut42, 0, -200, 200) P(CellFut43, 0, -200, 200)         \
+  P(CellFut50, 0, -200, 200) P(CellFut51, 0, -200, 200) P(CellFut52, 0, -200, 200) P(CellFut53, 0, -200, 200)         \
+  P(CellLmr00, 0, -1536, 1536) P(CellLmr01, 0, -1536, 1536) P(CellLmr02, 0, -1536, 1536) P(CellLmr03, 0, -1536, 1536) \
+  P(CellLmr10, 0, -1536, 1536) P(CellLmr11, 0, -1536, 1536) P(CellLmr12, 0, -1536, 1536) P(CellLmr13, 0, -1536, 1536) \
+  P(CellLmr20, 0, -1536, 1536) P(CellLmr21, 0, -1536, 1536) P(CellLmr22, 0, -1536, 1536) P(CellLmr23, 0, -1536, 1536) \
+  P(CellLmr30, 0, -1536, 1536) P(CellLmr31, 0, -1536, 1536) P(CellLmr32, 0, -1536, 1536) P(CellLmr33, 0, -1536, 1536) \
+  P(CellLmr40, 0, -1536, 1536) P(CellLmr41, 0, -1536, 1536) P(CellLmr42, 0, -1536, 1536) P(CellLmr43, 0, -1536, 1536) \
+  P(CellLmr50, 0, -1536, 1536) P(CellLmr51, 0, -1536, 1536) P(CellLmr52, 0, -1536, 1536) P(CellLmr53, 0, -1536, 1536) \
+  P(CellNmp00, 60, -200, 200) P(CellNmp01, 0, -200, 200) P(CellNmp02, 0, -200, 200) P(CellNmp03, 0, -200, 200)        \
+  P(CellNmp10, 60, -200, 200) P(CellNmp11, 0, -200, 200) P(CellNmp12, 0, -200, 200) P(CellNmp13, 0, -200, 200)        \
+  P(CellNmp20, 60, -200, 200) P(CellNmp21, 0, -200, 200) P(CellNmp22, 0, -200, 200) P(CellNmp23, 0, -200, 200)        \
+  P(CellNmp30, 0, -200, 200) P(CellNmp31, 0, -200, 200) P(CellNmp32, 0, -200, 200) P(CellNmp33, 0, -200, 200)         \
+  P(CellNmp40, 0, -200, 200) P(CellNmp41, 0, -200, 200) P(CellNmp42, 0, -200, 200) P(CellNmp43, 0, -200, 200)         \
+  P(CellNmp50, 0, -200, 200) P(CellNmp51, 0, -200, 200) P(CellNmp52, 0, -200, 200) P(CellNmp53, 0, -200, 200)         \
+  P(CellRaz00, 0, -400, 400) P(CellRaz01, 0, -400, 400) P(CellRaz02, 0, -400, 400) P(CellRaz03, 0, -400, 400)         \
+  P(CellRaz10, 0, -400, 400) P(CellRaz11, 0, -400, 400) P(CellRaz12, 0, -400, 400) P(CellRaz13, 0, -400, 400)         \
+  P(CellRaz20, 0, -400, 400) P(CellRaz21, 0, -400, 400) P(CellRaz22, 0, -400, 400) P(CellRaz23, 0, -400, 400)         \
+  P(CellRaz30, 0, -400, 400) P(CellRaz31, 0, -400, 400) P(CellRaz32, 0, -400, 400) P(CellRaz33, 0, -400, 400)         \
+  P(CellRaz40, 0, -400, 400) P(CellRaz41, 0, -400, 400) P(CellRaz42, 0, -400, 400) P(CellRaz43, 0, -400, 400)         \
+  P(CellRaz50, 0, -400, 400) P(CellRaz51, 0, -400, 400) P(CellRaz52, 0, -400, 400) P(CellRaz53, 0, -400, 400)         \
+  P(CellPcut00, 0, -200, 200) P(CellPcut01, 0, -200, 200) P(CellPcut02, 0, -200, 200) P(CellPcut03, 0, -200, 200)     \
+  P(CellPcut10, 0, -200, 200) P(CellPcut11, 0, -200, 200) P(CellPcut12, 0, -200, 200) P(CellPcut13, 0, -200, 200)     \
+  P(CellPcut20, 0, -200, 200) P(CellPcut21, 0, -200, 200) P(CellPcut22, 0, -200, 200) P(CellPcut23, 0, -200, 200)     \
+  P(CellPcut30, 0, -200, 200) P(CellPcut31, 0, -200, 200) P(CellPcut32, 0, -200, 200) P(CellPcut33, 0, -200, 200)     \
+  P(CellPcut40, 0, -200, 200) P(CellPcut41, 0, -200, 200) P(CellPcut42, 0, -200, 200) P(CellPcut43, 0, -200, 200)     \
+  P(CellPcut50, 0, -200, 200) P(CellPcut51, 0, -200, 200) P(CellPcut52, 0, -200, 200) P(CellPcut53, 0, -200, 200)     \
+  P(CellLmp00, 0, -1024, 1024) P(CellLmp01, 0, -1024, 1024) P(CellLmp02, 0, -1024, 1024) P(CellLmp03, 0, -1024, 1024) \
+  P(CellLmp10, 0, -1024, 1024) P(CellLmp11, 0, -1024, 1024) P(CellLmp12, 0, -1024, 1024) P(CellLmp13, 0, -1024, 1024) \
+  P(CellLmp20, 0, -1024, 1024) P(CellLmp21, 0, -1024, 1024) P(CellLmp22, 0, -1024, 1024) P(CellLmp23, 0, -1024, 1024) \
+  P(CellLmp30, 0, -1024, 1024) P(CellLmp31, 0, -1024, 1024) P(CellLmp32, 0, -1024, 1024) P(CellLmp33, 0, -1024, 1024) \
+  P(CellLmp40, 0, -1024, 1024) P(CellLmp41, 0, -1024, 1024) P(CellLmp42, 0, -1024, 1024) P(CellLmp43, 0, -1024, 1024) \
+  P(CellLmp50, 0, -1024, 1024) P(CellLmp51, 0, -1024, 1024) P(CellLmp52, 0, -1024, 1024) P(CellLmp53, 0, -1024, 1024) \
   /* ExpertFix (20/10/2026, OFF, 32 = -27.7 +- 18.2 over 352 g. at 10+0.1 HT) removed on 26/10/2026 with the    */ \
   /* Consilium network it acted on; its Consilium Plebis form C2HoldRoot was removed on 27/10/2026 (H0).            */ \
   /* Base of our own (budget_own, 14_deepen.inc, 20/10/2026): moves left from material and ply, share of the      */ \
@@ -1571,7 +1294,22 @@
   /* -- pruning and reductions --                                                                                  */ \
   P(PriorRedHigh, 3, 1, 8)               /* parent reduced >= this many plies, opponent not worsening: depth+1 */ \
   P(PriorRedLow, 2, 1, 8)                /* parent reduced >= this, the two evals above PriorRedEvalSum: depth-1 */ \
-  P(PriorRedMinDepth, 2, 1, 8)           /* ... only from this depth                                        */ \
+  P(PriorRedMinDepth, 2, 2, 8)           /* ... only from this depth (min 2, audit 25/11: 1 gave depth 0, OOB) */ \
+  /* Audit 25/11/2026: corrections of defects that change the tree, OFF by default (0 = the old tree, bench 168444), */ \
+  /* each to be tested by its own SPRT. (AuditEvalNone, an unknown evaluation of a frame before the root counted as  */ \
+  /* unknown, was retired with the other levers left off on 11/12/2026.)                                            */ \
+  /*   AuditTtNone    the LmrTtPvAlpha term read "hash value > alpha" also when the entry has no value (VAL_NONE,   */ \
+  /*                  evaluation-only entries); 1 = only a known value counts.                                       */ \
+  /*   AuditRootCuts  BAKED and retired as an option on 26/11/2026 (author: "bakarlo a 30.000 partite"): ProbCut and  */ \
+  /*                  the small ProbCut of the hash (hash_bound_cut) no longer run at the root, where they ignored   */ \
+  /*                  the root list (searchmoves, MultiPV lines) and returned without recording a root move. SPRT  */ \
+  /*                  3+0.03, 20 games at a time, Hash 64, [-1, 2]: +1.38 +- 1.95 over 30,000 games (LLR +1.70);   */ \
+  /*                  bench 168444 unchanged.                                                                         */ \
+  P(AuditTtNone, 0, 0, 1)                                                                                  \
+  /*   AuditPromoIdx  BAKED and retired as an option on 26/11/2026 (author: "lo accetterei"): after a promotion the   */ \
+  /*                  history writers that read the board indexed the promoted piece, the readers the pawn         */ \
+  /*                  (13_learn.inc prev_piece_idx): now the pawn everywhere. A correction, tested as one (it does  */ \
+  /*                  not lose); bench 168444 -> 333951.                                                             */ \
   P(SmallPcSlack, 4, 0, 8)               /* hash lower bound >= beta + margin cuts this short of depth      */ \
   /* Structure of the node (27-28/10/2026, docs/audit_8.1/R11 §4.2: the four top engines compared all take the hash   */ \
   /*  cutoff and the tablebases before the static evaluation, none has the hash-bound cut before the move loop, three */ \
@@ -1581,21 +1319,10 @@
   /*  parent's reduction >= PriorRedHigh, -0.60 +- 2.87 / 15,104 at 10+0.1 HT and -3.30 +- 5.87 / 3,262 at 15+0.15     */ \
   /*  noHT (author: leans negative, no loss accepted). Code in _backup/Triumviratus_8.1_pre_rimozione_hashcutearly.   */ \
   /*  SmallProbCut, REMOVED 28/10/2026: 0 (no hash-bound cut before the move loop) -1.81 +- 8.26 / 1,724 at 10+0.1     */ \
-  /*  noHT, leaning negative from the start; the step stays in our form (hash_bound_cut, 13_search.inc):             */ \
-  P(SpcGapW, 0, -60, 60)                 /* margin per ply the hash entry is shallower than the node        */ \
-  P(SpcExp0, 0, -200, 200)               /* margin term per expert of the node                              */ \
-  P(SpcExp1, 0, -200, 200)                                                                                 \
-  P(SpcExp2, 0, -200, 200)                                                                                 \
-  P(SpcExp3, 0, -200, 200)                                                                                 \
+  /*  noHT, leaning negative from the start; the step stays (hash_bound_cut, 13_search.inc).                         */ \
   P(AlphaRedLo, 3, 3, 8)                 /* alpha raised, AlphaRedLo < depth < AlphaRedHi: depth -= cut      */ \
   P(AlphaRedHi, 12, 6, 24)                                                                                 \
   P(AlphaRed, 3, 1, 3)                   /* <= minimum of AlphaRedLo: the depth stays >= 1                   */ \
-  /*  The cut in our form (28/10/2026, alpha_raised_cut in 13_search.inc): AlphaRed + per-expert plies + jump term.   */ \
-  P(AlphaRedExp0, 0, -2, 2)              /* plies of cut per expert of the node                             */ \
-  P(AlphaRedExp1, 0, -2, 2)                                                                                \
-  P(AlphaRedExp2, 0, -2, 2)                                                                                \
-  P(AlphaRedExp3, 0, -2, 2)                                                                                \
-  P(AlphaRedJumpW, 0, -64, 64)           /* plies = (value - old alpha) * W / 4096, within [-1, 2]           */ \
   P(CutoffExtCap, 2, 1, 4)               /* a fail high counts as a child cutoff with extension below this   */ \
   P(NudgePly, 2, 0, 6)                   /* equal score may take the best move within this of the root depth */ \
   P(ShuffleFifty, 10, 4, 30)             /* shuffling move (no singular test): fifty counter >= this,        */ \
@@ -1610,22 +1337,14 @@
   P(CorrSingMax, 256, 64, 600)           /* clamp of the correction reward after a multi-cut (limit / 4)     */ \
   /* -- histories and ordering --                                                                                  */ \
   P(BonusTriedDiv, 256, 64, 1024)        /* non-PV: bonus grows by bonus * moves tried / this                */ \
-  /* HistGrad (22/10/2026, ours): quiet history updates scaled by the gradient of a listwise ranker over the        */ \
-  /* ordering scores of the best move and of the quiet moves tried (13_learn.inc, hist_grad_factors). HistGradT is the    */ \
-  /* temperature in score units: the own form is a log-odds x 1000 (about 1000), the inherited score is in history   */ \
-  /* units (several thousand).                                                                                  */ \
-  /* BAKE HISTGRAD (22/10/2026, user): HistGradMix 0 -> 256 on the inherited ordering. Mix 512 lost (-4.0 +- 6.3     */ \
-  /* over 3,066). Mix 256 at 5+0.05: socket 0 +1.58 +- 5.52 (4,190), socket 1 -3.37 +- 5.77 (3,810), Zen 4 laptop     */ \
-  /* +4.16 +- 8.40 (1,920); all +0.37 +- 3.56 over 10,220, without socket 1 +2.39 +- 4.62 (laptop as referee). Mix    */ \
-  /* and temperature go to the history SPSA after the network (O1). HistGradMix=0 = the inherited update exactly.    */ \
-  /* New canary (MinGW dev build, Consilium Plebis ep27 net): bench 420601 (150757 with HistGradMix=0).                 */ \
-  P(HistGradMix, 256, 0, 1024)                                                                             \
-  P(HistGradT, 3000, 200, 40000)                                                                           \
-  P(PawnHistSplit, -4, -64, 0)           /* pawn history: PawnBonusScale above this amount, PawnMalusScale at or below */ \
+  /* HistGrad (HistGradMix, HistGradT; 22/10/2026, ours: quiet updates scaled by the gradient of a listwise ranker,  */ \
+  /* baked at +0.90 +- 3.41) REMOVED 27/11/2026 by the author as a simplification: its softmax cost 1.05% cycles per  */ \
+  /* node in the middlegame on the Xeon (xperf, PGO avx512, 6 rounds, A/A 0.04%), more than the gain shown.            */ \
+  P(PawnHistSplit, -4, -64, 0)          /* pawn history: PawnBonusScale above this amount, PawnMalusScale at or below */ \
   P(HistLimPawn, 8192, 2048, 16384)      /* limit of the pawn history (LIM_PAWN)                             */ \
   P(HistLimTtMove, 8192, 2048, 16384)    /* limit of the hash-move history (LIM_TTMOVE)                      */ \
   P(HistLimCorr, 1024, 256, 4096)        /* limit of the correction histories (LIM_CORR)                     */ \
-  P(CorrEvalDiv, 131072, 65536, 262144)  /* correction signal per evaluation unit: one scale for all Corr*W  */ \
+  P(CorrEvalDiv, 131736, 65536, 262144) /* correction signal per evaluation unit: one scale for all Corr*W  */ \
   P(HistInitQuiet, -5, -64, 0)           /* starting values of the tables at a new game: quiet history,      */ \
   P(HistInitCapt, -742, -2000, 0)        /*   capture history,                                               */ \
   P(HistInitFollow, -586, -2000, 0)      /*   continuation histories,                                        */ \
@@ -1646,38 +1365,83 @@
   /* ============================================================================================================ */ \
   /* R19 TECHNIQUES (03/11/2026, author: "le voglio tutte"; docs/audit_8.1/R19_TECNICHE_NUOVE_2026-10-29.md, test   */ \
   /*  order in docs/audit_8.1/R22_PROVE_R19_2026-11-03.md). Known ideas of other engines, written from scratch in   */ \
-  /*  our form (only the idea is taken; the engine of origin is named at each lever). Every lever is OFF at 0: the  */ \
-  /*  tree is the previous one (bench unchanged) and the release, with constant parameters, drops the code.         */ \
-  /* -- SMP (S1; act only with Threads > 1) --                                                                       */ \
-  P(SmpLmrNoise, 0, 0, 256)              /* LMR noise per thread, +-this in 1024ths of a ply                  */ \
-  P(SmpPvHash, 0, 0, 1)                  /* PV node: lower bound in the hash at every alpha raise             */ \
-  P(SmpNullOdd, 0, 0, 2)                 /* odd threads: null move reduced by this many plies less             */ \
-  P(SmpContCorr, 0, 0, 1)                /* continuation correction shared by the threads of a node           */ \
-  /* -- singular family (S2) --                                                                                      */ \
-  P(SingExact, 0, 0, 256)                /* exact hash bound: singular margin units removed (Caissa)          */ \
-  P(SingDropHash, 0, 0, 1)               /* exclusion value above the hash value: no LMR bonus, no negative extension (R23) */ \
+  /*  our form (only the idea is taken; the engine of origin is named at each lever). The levers left OFF were       */ \
+  /*  retired on 11/12/2026 (code in Codice_tutte_le_leve_2026-12-11).                                              */ \
   /* -- move-count family (S3, B11) --                                                                               */ \
   P(ImpAdjCap, 160, 16, 1024)            /* continuous improvement: static - static two plies back, clamped to +-this */ \
   P(ImpSlopeLmp, 192, -1024, 1024)       /*   move count scaled by (1024 + this * adj / 64) / 1024 (baked 03/11) */ \
-  P(ImpSlopeRfp, 0, -1024, 1024)         /*   reverse-futility margin minus this * adj / 64                   */ \
-  P(ImpSlopeNmp, 0, -1024, 1024)         /*   null-move floor minus this * adj / 64                           */ \
-  /* -- correction learning (S4) --                                                                                  */ \
-  P(CorrRepLearn, 0, 0, 2048)            /* reachable repetition below the draw: corrections learn toward the draw, /1024 (Integral, Viridithas) */ \
-  /* -- when the histories learn (B2, B10) --                                                                        */ \
-  P(EvalDiffShallow, 0, 0, 32)           /* evaluation-change lesson only below this depth or without a hash entry */ \
-  P(HashCutEarlyParent, 0, 0, 32)        /* hash-cut reward only when the parent's move came before this number */ \
+  /* -- 9.0 plan groups S4 and S5 (18/11/2026, ported 23/11/2026; all 0 = off, identical tree; SPSA pending) --       */ \
+  /* "moves" = moves the queue has generated (n_all). Positive = prune less.                                          */ \
+  P(HistFewMoves, 0, -4096, 4096)        /* S4: history-pruning threshold deeper by this * max(0, 20 - moves) / 8  */ \
+  P(HistFlat, 0, -4096, 4096)            /* S4: history-pruning threshold deeper by this when |imp| < 30           */ \
+  P(RfpPk, 0, -1024, 1024)               /* S5: reverse-futility margin minus this * min(|pawn-king effect|, 400) / 256 */ \
+  /* -- known ideas of 2026, written in our form (23/11/2026; SPRT or SPSA pending where off) --                      */ \
+  P(CorrRefresh, 0, 0, 1)                /* R4: the end-of-node lesson reads the corrections as they are now     */ \
+  P(EvasKeep, 1, 0, 1)                   /* R3: in check no move is skipped by the move gates (baked at 1, 24/11) */ \
+  P(RfpQsExt, 4, 0, 8)                   /* R9: reverse futility this many plies past its depth limit, verified by a quiescence search (baked at 4, 24/11; its test at 40+0.4 is pending) */ \
+  P(SingDecided, 1500, 0, 32000)         /* R15: |root score| from which the singular search extends no more (baked at 1500, 29/11) */ \
+  /* R13: a reduction term per combination of node facts, 1024ths of a ply, positive = more reduction (see LMRF_LIST,  */ \
+  /* 13_search.inc). Letters: P pv node, C cut node, I improving, T hash PV mark, X tactical move, G gives check,     */ \
+  /* H the hash move. Singles, pairs and triples; P and C never hold together, so their combinations are left out.   */ \
+  P(LmrFP, 0, -1024, 1024)                                                                                            \
+  P(LmrFC, 0, -1024, 1024)                                                                                            \
+  P(LmrFI, 0, -1024, 1024)                                                                                            \
+  P(LmrFT, 0, -1024, 1024)                                                                                            \
+  P(LmrFX, 0, -1024, 1024)                                                                                            \
+  P(LmrFG, 0, -1024, 1024)                                                                                            \
+  P(LmrFH, 0, -1024, 1024)                                                                                            \
+  P(LmrFPI, 0, -1024, 1024)                                                                                           \
+  P(LmrFPT, 0, -1024, 1024)                                                                                           \
+  P(LmrFPX, 0, -1024, 1024)                                                                                           \
+  P(LmrFPG, 0, -1024, 1024)                                                                                           \
+  P(LmrFPH, 0, -1024, 1024)                                                                                           \
+  P(LmrFCI, 0, -1024, 1024)                                                                                           \
+  P(LmrFCT, 0, -1024, 1024)                                                                                           \
+  P(LmrFCX, 0, -1024, 1024)                                                                                           \
+  P(LmrFCG, 0, -1024, 1024)                                                                                           \
+  P(LmrFCH, 0, -1024, 1024)                                                                                           \
+  P(LmrFIT, 0, -1024, 1024)                                                                                           \
+  P(LmrFIX, 0, -1024, 1024)                                                                                           \
+  P(LmrFIG, 0, -1024, 1024)                                                                                           \
+  P(LmrFIH, 0, -1024, 1024)                                                                                           \
+  P(LmrFTX, 0, -1024, 1024)                                                                                           \
+  P(LmrFTG, 0, -1024, 1024)                                                                                           \
+  P(LmrFTH, 0, -1024, 1024)                                                                                           \
+  P(LmrFXG, 0, -1024, 1024)                                                                                           \
+  P(LmrFXH, 0, -1024, 1024)                                                                                           \
+  P(LmrFGH, 0, -1024, 1024)                                                                                           \
+  P(LmrFPIT, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIX, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPIH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTX, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPTH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFPXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFPGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIT, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIX, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCIH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTX, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCTH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFCXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFCGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFITX, 0, -1024, 1024)                                                                                          \
+  P(LmrFITG, 0, -1024, 1024)                                                                                          \
+  P(LmrFITH, 0, -1024, 1024)                                                                                          \
+  P(LmrFIXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFIXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFIGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFTXG, 0, -1024, 1024)                                                                                          \
+  P(LmrFTXH, 0, -1024, 1024)                                                                                          \
+  P(LmrFTGH, 0, -1024, 1024)                                                                                          \
+  P(LmrFXGH, 0, -1024, 1024)                                                                                          \
   /* -- quiescence (B3) --                                                                                           */ \
-  P(QsSeeHist, 0, -4096, 4096)           /* quiescence exchange threshold moves by capture history * this / 65536 */ \
-  P(QsSeeCorr, 2048, 0, 32768)           /* and drops by |correction| * this / 1024, at most 256 (baked 03/11) */ \
-  /* -- single rules (B4-B15, 33) --                                                                                 */ \
-  P(ProbCutAdapt, 0, 0, 1024)            /* ProbCut: plies off the verification per this units of quiescence surplus (Viridithas) */ \
-  P(ProbCutAdaptRise, 512, 0, 1024)      /*   the short verification's beta rises by ProbCutAdapt * this / 1024 per ply off (R23) */ \
-  P(LmrGives, 0, -4096, 4096)            /* reduction of a move that gives check, 1024ths of a ply off (Alexandria) */ \
-  P(AspStable, 0, 0, 16)                 /* aspiration delta minus this per iteration with the same best move, up to 7 */ \
-  P(IirShortTt, 0, 0, 16)                /* IIR also when the hash entry is shallower than the node by more than this (Stormphrax, PlentyChess) */ \
-  P(CorrAbsFut, 0, 0, 4096)              /* quiet futility margin grows by |correction| * this / 1024 (Stormphrax) */ \
-  P(ContemptAhead, 0, 0, 200)            /* draw worth -this for the root side when the last move closed ahead (lists) */ \
-  P(ContemptAheadFrom, 100, 0, 1000)     /*   from this root score                                            */
+  P(QsSeeCorr, 2048, 0, 32768)           /* quiescence exchange threshold drops by |correction| * this / 1024, at most 256 (baked 03/11) */
 
 // OWN ORDERING FORM (OrdOwn, OrdMapNo/OrdMapMask, OrdOwnTact, OrdRedK, OqGood/OtGood and the Oq/Ot/Oe weights):
 // REMOVED 22/10/2026 (user). Fitted on a move-ordering oracle of 597k nodes it ordered better than the inherited
@@ -1794,12 +1558,11 @@ static bool g_eval_off           = false;    // NPS diagnostics: material-only e
 // test_suites\arasan2026.epd, solved at 250k/500k/1M/2M nodes. The measurements and the choice of the preset are below,
 // next to kAnDefault.
 //
-// Origin of the ideas. "Depth instead of pruning" in analysis is inspired by (not ported from) the GoldDigger of
-// ShashChess (amchess): here it is built with our Deep* levers (14_deepen.inc), our code. AnGold instead is the
-// mechanism of the GoldDigger itself (idea of ShashChess/amchess), rewritten by us on our search: see
-// gd_root_setup in 14_deepen.inc. AnCrystal is inspired by Crystal (an engine made to remove the blind
-// spots of aggressive pruning; here: no pruning along the principal variation), others' idea and our code. The quiet checks in the first ply of quiescence (AnQsChecks), the
-// SMP threads with reduced pruning (AnSmp) and the early mate hunt (AnHunt) are ours.
+// Origin of the ideas (the engines they come from are in the README credits). "Depth instead of pruning" in analysis
+// is built with our Deep* levers (14_deepen.inc), our code. AnGold is a known analysis mechanism, rewritten by us on
+// our search: see gd_root_setup in 14_deepen.inc. AnCrystal removes the blind spots of aggressive pruning (here: no
+// pruning along the principal variation), others' idea and our code. The quiet checks in the first ply of quiescence
+// (AnQsChecks), the SMP threads with reduced pruning (AnSmp) and the early mate hunt (AnHunt) are ours.
 // ---------------------------------------------------------------------------
 enum AnalysisBits {
   AN_EXT = 1,        // wider margins of the double/triple extensions (DeepExt 60, DeepSing -30)
@@ -1808,8 +1571,8 @@ enum AnalysisBits {
   AN_SMP = 8,        // odd helper threads with the wider Deep* preset (menopot)
   AN_CRYSTAL = 16,   // no pruning on the previous principal variation in the first plies
   AN_HUNT = 32,      // hunt_mate from root depth 8 instead of 16
-  AN_GOLD = 64,      // GoldDigger (ShashChess) on our search
-  // Pos Solver (14/10/2026, ideas of Crystal by Joseph Ellis, our code; measurements in POS_SOLVER.md):
+  AN_GOLD = 64,      // the known root "heat" mechanism, on our search
+  // Pos Solver (14/10/2026, others' ideas, our code; measurements in POS_SOLVER.md):
   AN_KDANGER = 128,  // side to move's king in danger: no pruning before the moves; opponent's king in danger
                      // near the root (ply <= 6): no LMR (only negative reductions)
   AN_CYCLE = 256,    // repetition coming: no pruning before the moves and no LMR (fortresses, perpetuals)
@@ -1818,7 +1581,7 @@ enum AnalysisBits {
   AN_ROOTALT = 1024, // root: the two chasers of the previous iteration without positive LMR
   AN_KEEPDEPTH = 2048, // in PV nodes at ply <= kAnKeepPly no "depth -= 3" after alpha rises (the following siblings
                        // stay at full depth: a sacrifice ordered late is not searched shorter)
-  // Ideas of Crystal (Joseph Ellis), our code:
+  // Others' ideas, our code:
   AN_LMPNEAR = 4096,   // no move-count pruning (quiet moves off) in PV nodes and at ply <= 2
   AN_CAPTLMR = 8192,   // captures without positive LMR, except in cut nodes whose parent was not at its first move
   AN_NMPZUG = 16384,   // cautious null move: from root depth 11, for the root's opponent, only with
@@ -1912,59 +1675,27 @@ bool      g_tt_move_keep  = true; // without a new move the old one is kept
 // The copies start from the parameter's default (06/10/2026: with SeePinned baked at 1 the copy stayed at 0 until a
 // setoption arrived, and the SEE stayed off: bench 222624 instead of 507070).
 int       g_see_pinned    = SeePinned;            // copy of SeePinned for see.cpp (see td_see_ge)
-bool      g_tt_age_refresh = false;
 bool      g_see_fix       = true;
-// --- C2 piece values (agent SEE) --- (21/10/2026): copies for see.cpp, from the parameter defaults, synced at setoption.
-int       g_see_val[12]   = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
-                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
-int       g_c2_val_off[5][8] = {
-    {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-    {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-    {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-    {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-    {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
-int       g_pawn_adj[5]   = {PawnIsoAdj, PawnDblAdj, PawnSupAdj, PawnPassAdj, PawnR7Adj};
-bool      g_pawn_adj_on   = PawnIsoAdj || PawnDblAdj || PawnSupAdj || PawnPassAdj || PawnR7Adj;
+// --- Piece values (21/10/2026): copies for see.cpp and see.h, from the parameter defaults, synced at setoption
+// (16 piece codes: kings 20000 in the exchange values and 0 as material, codes 12..15 = 0).
+int       g_see_val16[16] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000,
+                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000, 0, 0, 0, 0};
+int       g_mat_val16[16] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 0,
+                             SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 0, 0, 0, 0, 0};
 static void see_values_sync() {
-  {
-    const int pa[5] = {PawnIsoAdj, PawnDblAdj, PawnSupAdj, PawnPassAdj, PawnR7Adj};
-    std::memcpy(g_pawn_adj, pa, sizeof(pa));
-    g_pawn_adj_on = PawnIsoAdj || PawnDblAdj || PawnSupAdj || PawnPassAdj || PawnR7Adj;
-  }
   const int v[6] = {SeeValP, SeeValN, SeeValB, SeeValR, SeeValQ, 20000};
-  for (int i = 0; i < 6; i++)
-    g_see_val[i] = g_see_val[i + 6] = v[i];
-  const int off[5][8] = {
-      {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-      {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-      {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-      {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-      {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
-  std::memcpy(g_c2_val_off, off, sizeof(off));
+  for (int i = 0; i < 6; i++) {
+    g_see_val16[i] = g_see_val16[i + 6] = v[i];
+    g_mat_val16[i] = g_mat_val16[i + 6] = i == K ? 0 : v[i];
+  }
 }
 #else
 // Release (06/10/2026): this copy is a constant in see.cpp; it must match the parameter's default.
 static_assert(SeePinned == 1, "see.cpp congela g_see_pinned = 1 nella release");
-// --- C2 piece values (agent SEE) --- (21/10/2026): see.cpp reads see_piece_values (see.h) and no regime table.
+// --- Piece values (21/10/2026): see.cpp and see.h read see_piece_values.
 static_assert(SeeValP == see_piece_values[P] && SeeValN == see_piece_values[N] && SeeValB == see_piece_values[B] &&
                   SeeValR == see_piece_values[R] && SeeValQ == see_piece_values[Q],
               "see.cpp freezes the SEE piece values in the release");
-static_assert([] {
-  const int off[5][8] = {
-      {C2ValP0, C2ValP1, C2ValP2, C2ValP3, C2ValP4, C2ValP5, C2ValP6, C2ValP7},
-      {C2ValN0, C2ValN1, C2ValN2, C2ValN3, C2ValN4, C2ValN5, C2ValN6, C2ValN7},
-      {C2ValB0, C2ValB1, C2ValB2, C2ValB3, C2ValB4, C2ValB5, C2ValB6, C2ValB7},
-      {C2ValR0, C2ValR1, C2ValR2, C2ValR3, C2ValR4, C2ValR5, C2ValR6, C2ValR7},
-      {C2ValQ0, C2ValQ1, C2ValQ2, C2ValQ3, C2ValQ4, C2ValQ5, C2ValQ6, C2ValQ7}};
-  for (int t = 0; t < 5; t++)
-    for (int e = 0; e < 8; e++)
-      if (off[t][e] != see_val_offsets[t][e]) return false;
-  return true;
-}(), "see.h freezes the per-expert piece-value offsets in the release");
-static_assert(PawnIsoAdj == see_pawn_adj[0] && PawnDblAdj == see_pawn_adj[1] && PawnSupAdj == see_pawn_adj[2] &&
-                  PawnPassAdj == see_pawn_adj[3] && PawnR7Adj == see_pawn_adj[4] && PawnIsoAdj == 0 && PawnDblAdj == 0 &&
-                  PawnSupAdj == 0 && PawnPassAdj == 0 && PawnR7Adj == 0,
-              "see.h freezes the pawn-structure corrections (and g_pawn_adj_on = false) in the release");
 // Release: tt.h holds these copies as constants; they must equal the parameters.
 static_assert(TtKeepMargin == g_tt_keep_margin && TtKeepPv == g_tt_keep_pv && TtAgeWeight == g_tt_age_weight,
               "tt.h freezes the hash-table copies in the release");
@@ -2053,7 +1784,7 @@ bool set_search_param(const char* name, int value) {
     g_tt_keep_margin = TtKeepMargin;
     g_tt_keep_pv = TtKeepPv;
     g_tt_age_weight = TtAgeWeight;
-    see_values_sync();   // piece values: SeeVal* and C2Val*
+    see_values_sync();   // piece values: SeeVal*
     param_tables_refresh();
   };
 #define TP_SET(pname, def, lo, hi)                                                                         \

@@ -29,25 +29,9 @@ static void build_reduction_table() {
 }
 
 // ---------------------------------------------------------------------------
-// Hash table key (ours, 05/10/2026). With HashFiftyStep > 0 the key also carries the band of the
-// fifty-move counter: one band every HashFiftyStep plies above HashFiftyFrom (up to 15 bands). A
-// position reached 70 plies after the last capture is not the same position reached at 10: the bound
-// stored in the hash was searched at another distance from the draw and the network evaluates it damped. Below From the
-// key is the usual one: opening and middlegame lose no transpositions. The board key (td.hash_key)
-// stays intact for repetitions and for the evaluation cache (which stores the eval without damping).
-// At HashFiftyStep = 0 the function returns td.hash_key: identical tree, in the release the branch disappears.
+// Hash table key: the board key (the fifty-move band in the key, HashFiftyStep, was retired on 11/12/2026).
 // ---------------------------------------------------------------------------
-static constexpr U64 fifty_hash_keys[16] = {
-    0, 0x2B4AE6736F4FC7BEULL, 0xEAD209722A16E0CBULL, 0x89AE5F87DF9B4018ULL, 0x8B26E98280A48722ULL,
-    0x08BD40C8D758D0F7ULL, 0xF64A5A01895149D9ULL, 0x445D6E85630EE7C1ULL, 0x91423FEEA7C93B58ULL,
-    0xAD3FBFD5C23F9759ULL, 0xD8DD9840329B5C29ULL, 0x7CB97C9AE2AC9416ULL, 0x1934510935C788F3ULL,
-    0xDC22B41127891257ULL, 0xA2FE2D5BA8CB11FBULL, 0x24A5B78779ED9899ULL};
-
-static inline U64 tt_key(const ThreadData &td) {
-  if (!HashFiftyStep || td.fifty <= HashFiftyFrom)
-    return td.hash_key;
-  return td.hash_key ^ fifty_hash_keys[std::min(1 + (td.fifty - HashFiftyFrom - 1) / HashFiftyStep, 15)];
-}
+static inline U64 tt_key(const ThreadData &td) { return td.hash_key; }
 
 // ---------------------------------------------------------------------------
 // Statistics shared between the threads. The follow-up (continuation), pawn-structure and correction tables
@@ -67,17 +51,13 @@ struct SharedStats {
   // One block [2][2][NO_PC + 1][64] per NUMA copy (follow_of(td) is the copy of the thread's node).
   PieceToRow (*follow)[2][NO_PC + 1][64] = nullptr;
   PieceToRow* pawn_rows = nullptr;      // [pawn-structure index]
-  PieceToRow (*cont_corr)[64] = nullptr;   // SmpContCorr (R19): continuation correction, one [NO_PC + 1][64] per copy
+  PieceToRow (*cont_corr)[64] = nullptr;   // continuation correction of several threads, one [NO_PC + 1][64] per copy
   CorrSlot  (*corr)[2] = nullptr;       // [key index][side to move]
-  int16_t   (*corr_x)[2] = nullptr;     // CorrExpertW: pawns per expert, on top of the shared one [index][side]
   U64 pawn_mask = 0;
   U64 corr_mask = 0;
   int slots = 0;                        // power of two >= number of threads
   int pawn_log = 0;                     // log2 of the pawn rows per slot the table was allocated with (PawnHistLog)
   int node_bits = 0;                    // NumaSpread: the tables are split in 1 << node_bits copies, one per node
-  // --- C2 ordering (agent ORDER) --- C2StructHistW: [pawn-king signature][piece][to], 4096 rows whatever the number
-  // of threads (the key takes ~230 values over the bench), shared like the pawn rows (09_history.inc).
-  PieceToRow* struct_rows = nullptr;
 };
 static SharedStats g_stats;
 // ============================================================================
@@ -93,14 +73,16 @@ static SharedStats g_stats;
 // sched_setaffinity, mbind for the handle; not yet measured on a multi-node Linux machine).
 // ============================================================================
 static inline U64 pawn_rows_node() { return (g_stats.pawn_mask + 1) >> g_stats.node_bits; }
-// The continuation rows of thread td (its node's block).
-// The continuation-correction rows a thread uses: its own table, or with SmpContCorr (R19 S1.5) and several
-// threads the table its node's threads share, as they already share the pawn, minor and non-pawn corrections.
+// The continuation-correction rows a thread uses: with several threads the table its node's threads share, as they
+// already share the pawn, minor and non-pawn corrections; with one thread its own table, so the tree of one thread
+// is unchanged. Shared since 11/12/2026 (was the SmpContCorr option, off): self-play at 8 threads, 2+0.02,
+// +3.29 +- 2.72 over 15,002 games, both sockets positive.
 static inline PieceToRow (*cont_corr_of(ThreadData &td))[64] {
-  if (SmpContCorr && num_threads > 1 && td.st_cont_corr)
+  if (num_threads > 1 && td.st_cont_corr)
     return static_cast<PieceToRow (*)[64]>(td.st_cont_corr);
   return td.cont_corr;
 }
+// The continuation rows of thread td (its node's block).
 static inline PieceToRow (*follow_of(const ThreadData &td))[2][NO_PC + 1][64] {
   return static_cast<PieceToRow (*)[2][NO_PC + 1][64]>(td.st_follow);
 }
@@ -147,7 +129,12 @@ static int numa_search_nodes() {
 #if defined(_WIN32)
     ULONG     hi = 0;
     DWORD_PTR pm = 0, sm = 0;
-    if (GetNumaHighestNodeNumber(&hi) && GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) && pm == sm)
+    // (audit 26/11/2026) The masks cover only the primary processor group: a process pinned to one whole group (one
+    // socket of a machine with more than 64 processors, "start /node 1 /affinity FFFFFFFFFF") read pm == sm and its
+    // threads were moved to the other socket. The process must also span every group (Windows 11 default).
+    USHORT groups[64], n_groups = 64;
+    if (GetNumaHighestNodeNumber(&hi) && GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) && pm == sm &&
+        GetProcessGroupAffinity(GetCurrentProcess(), &n_groups, groups) && n_groups == GetActiveProcessorGroupCount())
       n = std::min(int(hi) + 1, 64);
 #elif defined(__linux__)
     int       hi = 0;
@@ -182,10 +169,9 @@ static void numa_bind_cpu(int node) {
 // rows of before, 12.6 MB with one thread: its row is one of the history reads of the quiet score that wait on memory).
 constexpr int CORR_ROWS_PER_SLOT = 65536;
 static inline U64 corr_rows_node() { return (g_stats.corr_mask + 1) >> g_stats.node_bits; }
-constexpr int C2_STRUCT_ROWS = 1 << 12;   // the maximum of C2StructHistBits
 
 // V1 (08/10/2026, speed, identical tree): the shared tables on large pages, like TT and network. With one thread they are
-// ~21 MB (follow 5.5 MB, pawn_rows 13.6 MB, corr 1 MB, corr_x 256 KB) read at random at every node (5 continuation
+// ~21 MB (follow 5.5 MB, pawn_rows 13.6 MB, corr 1 MB) read at random at every node (5 continuation
 // rows per quiet move, 4 corrections): on 4 KB pages they are ~5,200 pages against ~1,500 STLB entries of
 // this Xeon, on 2 MB pages 11. Profile of 05/10: td_prefetch_child 2.9% and corr_signal 2.0% of the cycles, both
 // memory costs. Without the SeLockMemoryPrivilege privilege large_pages_alloc falls back to normal VirtualAlloc
@@ -218,19 +204,15 @@ static void shared_stats_alloc(int threads) {
   large_pages_free(g_stats.cont_corr);
   large_pages_free(g_stats.pawn_rows);
   large_pages_free(g_stats.corr);
-  large_pages_free(g_stats.corr_x);
   g_stats.follow    = lp_alloc<PieceToRow[2][NO_PC + 1][64]>(sizeof(PieceToRow[2][2][NO_PC + 1][64]) << bits);
   g_stats.cont_corr = lp_alloc<PieceToRow[64]>(sizeof(PieceToRow[NO_PC + 1][64]) << bits);   // 1.4 MB per copy
   g_stats.pawn_rows = lp_alloc<PieceToRow>(sizeof(PieceToRow) * pawn_rows);
   g_stats.corr      = lp_alloc<CorrSlot[2]>(sizeof(CorrSlot[2]) * CORR_ROWS_PER_SLOT * slots);
-  g_stats.corr_x    = lp_alloc<int16_t[2]>(sizeof(int16_t[2]) * CORR_ROWS_PER_SLOT * slots);   // 256 KB per slot
   g_stats.pawn_mask = pawn_rows - 1;
   g_stats.corr_mask = (U64)CORR_ROWS_PER_SLOT * slots - 1;
   g_stats.slots     = slots;
   g_stats.node_bits = bits;
   g_stats.pawn_log  = pawn_log;
-  if (!g_stats.struct_rows)   // --- C2 ordering (agent ORDER) --- fixed size: allocated once
-    g_stats.struct_rows = lp_alloc<PieceToRow>(sizeof(PieceToRow) * C2_STRUCT_ROWS);
 }
 
 template <typename T>
@@ -247,7 +229,6 @@ static void stats_bind_thread(ThreadData &td) {
   td.st_follow    = g_stats.follow + 2 * td.numa_node;
   td.st_pawn      = g_stats.pawn_rows + (U64)td.numa_node * pn;
   td.st_corr      = g_stats.corr + (U64)td.numa_node * cn;
-  td.st_corr_x    = g_stats.corr_x + (U64)td.numa_node * cn;
   td.st_cont_corr = g_stats.cont_corr + (NO_PC + 1) * td.numa_node;
   td.st_pawn_mask = pn - 1;
   td.st_corr_mask = cn - 1;
@@ -264,12 +245,10 @@ static void shared_stats_reset() {
   fill_with(&g_stats.cont_corr[0][0], ((size_t)(NO_PC + 1) * 64) << g_stats.node_bits, (int16_t)HistInitContCorr);
   fill_with(g_stats.pawn_rows, (size_t)g_stats.pawn_mask + 1, (int16_t)HistInitPawn);
   fill_with(&g_stats.corr[0][0], (size_t)(g_stats.corr_mask + 1) * 2, (int16_t)HistInitCorr);
-  fill_with(&g_stats.corr_x[0][0], (size_t)(g_stats.corr_mask + 1) * 2, 0);
-  fill_with(g_stats.struct_rows, (size_t)C2_STRUCT_ROWS, 0);   // --- C2 ordering (agent ORDER) ---
 }
 
 static void thread_stats_reset(ThreadData &td) {
-  fill_with(&td.quiet_hist[0][0], (size_t)2 * QH_CTX_SIZE, (int16_t)HistInitQuiet);
+  fill_with(&td.quiet_hist[0][0], (size_t)2 * QH_SIZE, (int16_t)HistInitQuiet);
   fill_with(&td.low_ply_hist[0][0], (size_t)LOW_PLY_SIZE * QH_SIZE, 0);
   fill_with(&td.capt_hist[0][0][0], (size_t)12 * 64 * 7, (int16_t)HistInitCapt);
   fill_with(&td.cont_corr[0][0], (size_t)(NO_PC + 1) * 64, (int16_t)HistInitContCorr);
@@ -283,8 +262,8 @@ void search_clear() {
   for (auto &td : thread_data) {
     thread_stats_reset(td);
     // 21/10/2026: the pawn-king cache restarts with each game too. It holds exact outputs, so no evaluation changes,
-    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0, C2StructHistW) depended on what the
-    // previous searches had left in it: a second bench in the same process gave another count.
+    // but the options that read it on hits only (CorrPkW with CorrPkCompute 0 and PkHistW, both retired) depended on
+    // what the previous searches had left in it: a second bench in the same process gave another count.
     nn_pk_cache_clear(td.nnpos);
   }
   shared_stats_alloc(num_threads);   // PawnHistLog set since the last game: the pawn rows take the new size here
@@ -297,7 +276,7 @@ void search_clear() {
 // Thread
 // ---------------------------------------------------------------------------
 // AA3 (10/10/2026, speed, same board): the make copies here, before touching them, the 64 contiguous bytes of
-// ThreadData from hash_key to plies_from_null (key, six partial keys, fifty-move counter, plies since the null move)
+// ThreadData from hash_key to rev_window (key, six partial keys, fifty-move counter, reversible window)
 // and the three occupancies; the unmake restores them with two copies instead of recomputing them (td_keys_update: six XORs in memory
 // read and rewritten, td_occ_update with the branch on the capture). Like SF's StateInfo, which do_move copies and undo_move
 // leaves behind.
@@ -306,12 +285,12 @@ struct UndoInfo {
   int captured_square;
   int old_castle;
   int old_enpassant;
-  U64 keys[8];   // hash_key, pawn_key, mm_key[2], np_key[2], key_sink, fifty | plies_from_null
+  U64 keys[8];   // hash_key, pawn_key, mm_key[2], np_key[2], key_sink, fifty | rev_window
   U64 occ[3];
 };
-static_assert(offsetof(ThreadData, plies_from_null) + sizeof(int) == offsetof(ThreadData, hash_key) + sizeof(UndoInfo::keys) &&
+static_assert(offsetof(ThreadData, rev_window) + sizeof(int) == offsetof(ThreadData, hash_key) + sizeof(UndoInfo::keys) &&
               offsetof(ThreadData, fifty) == offsetof(ThreadData, hash_key) + 56,
-              "AA3: hash_key ... plies_from_null devono essere 64 byte contigui in ThreadData");
+              "AA3: hash_key ... rev_window must be 64 contiguous bytes in ThreadData");
 
 static void init_cycle_tables();
 static void nn_dirty_init();
@@ -390,11 +369,12 @@ void copy_board_to_thread(ThreadData &td) {
       pop_bit(bb, sq);
     }
   }
-  td.plies_from_null = 1024;
   td.seldepth = 0;
   memcpy(td.repetition_table, repetition_table, sizeof(repetition_table));
   td.repetition_index = repetition_index;
+  // No null move yet: the window is the fifty-move counter, capped by the history the game has given us. From here
+  // the search pushes one position per ply before every make, so the window never passes repetition_index.
+  td.rev_window = std::min(td.fifty, td.repetition_index);
   td.ply = 0;
   td.see_pin_key = ~td.hash_key;   // SeePinned: pins to be recomputed at the first SEE
-  td.c2_see_pair = -1;             // --- C2 piece values (agent SEE) ---: regime table rebuilt at the first use
 }

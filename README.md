@@ -249,7 +249,7 @@ of the branch with its network (Consilium Plebis on `main`, Lex Hortensia on `de
 the `.nnue` file is in `source/`, otherwise read from beside the binary. macOS and Linux builds come from the GitHub Actions
 workflows [`macos.yml`](.github/workflows/macos.yml) and [`linux.yml`](.github/workflows/linux.yml).
 
-**Large pages (recommended).** The 8.1 network is large: about 250 MB of weights, and every evaluation reads rows
+**Large pages (recommended).** The network is large (about 250 MB of weights in 8.1, 205 MB in 9.0), and every evaluation reads rows
 scattered over the whole block, so on the normal 4 KB pages the processor loses time translating addresses. On 2 MB
 pages Triumviratus is about 7% faster at the same search tree (Xeon, 8.1 development build, 29 October 2026). On
 Windows they need the "Lock pages in memory" right: run `secpol.msc`, open *Local Policies > User Rights Assignment >
@@ -343,6 +343,14 @@ where adopted, implemented in our own way and re-tuned on the project's own netw
 - **[Berserk](https://github.com/jhonnold/berserk)**, **[Obsidian](https://github.com/gab8192/Obsidian)**,
   **[Ethereal](https://github.com/AndyGrant/Ethereal)**, **[Stormphrax](https://github.com/Ciekce/Stormphrax)**,
   **[Viridithas](https://github.com/cosmobobak/viridithas)**: search, pruning and ordering refinements.
+- **[PlentyChess](https://github.com/Yoshie2000/PlentyChess)**: internal iterative reduction with a shallow hash
+  entry, the aspiration fail-high rule, and the handling of captures the ProbCut has refuted.
+- **[Integral](https://github.com/aronpetko/integral)**: corrections that learn toward the draw near a repetition.
+- **Coda**: the draw by insufficient material after a capture, and the hash-cut refinements.
+- **[ShashChess](https://github.com/amchess/ShashChess)** by Andrea Manzo: the root classification by style behind
+  the `AnGold` analysis mode of the Pos Solver.
+- **Crystal** by Joseph Ellis: the analysis ideas behind `AnCrystal`, `AnKingDanger` and the other Pos Solver components
+  that remove the blind spots of aggressive pruning.
 
 The **`PassedPawns`** input block (one input per passed pawn) is an original feature of this project.
 

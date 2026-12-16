@@ -162,14 +162,10 @@ void reset_board()
     memset(repetition_table, 0ULL, sizeof(repetition_table));
 }
 
-// Game ply of the given position (from the FEN move number), for the time management (TmFenPly).
-int g_fen_ply = 0;
-
 // parse FEN string - IMPROVED to parse halfmove clock
 void parse_fen(const char* fen)
 {
     reset_board();
-    g_fen_ply = 0;
 
     for (int rank = 0; rank < 8; rank++)
     {
@@ -179,8 +175,11 @@ void parse_fen(const char* fen)
 
             if ((*fen >= 'a' && *fen <= 'z') || (*fen >= 'A' && *fen <= 'Z'))
             {
+                // (audit 26/11/2026) An unknown letter maps to '?' (63): it wrote bitboards[63], past the array, into
+                // another global. It is skipped (the square stays empty).
                 int piece = mapCharToPiece(*fen);
-                set_bit(bitboards[piece], square);
+                if (piece >= P && piece <= k)
+                    set_bit(bitboards[piece], square);
                 fen++;
             }
 
@@ -208,9 +207,11 @@ void parse_fen(const char* fen)
     }
 
     // Skip space and parse side to move
-    fen++;
+    // (audit 26/11/2026) Every step below stops at the end of the string: a FEN cut short ("<placement> w") made the
+    // castling loop and the en passant field read past the terminator, out of the input buffer.
+    if (*fen) fen++;
     (*fen == 'w') ? (side = white) : (side = black);
-    fen += 2;
+    for (int i = 0; i < 2 && *fen; i++) fen++;
 
     // Parse castling rights
     // Chess960 (chess960.h): X-FEN or Shredder-FEN, king and rook squares read from the board and carried into the
@@ -226,7 +227,7 @@ void parse_fen(const char* fen)
     else
     {
         c960_reset_standard();
-        while (*fen != ' ')
+        while (*fen && *fen != ' ')
         {
             switch (*fen)
             {
@@ -241,22 +242,23 @@ void parse_fen(const char* fen)
     }
 
     // Skip space and parse en passant square
-    fen++;
+    if (*fen) fen++;
 
-    if (*fen != '-')
+    if (*fen && *fen != '-')
     {
         int file = fen[0] - 'a';
         int rank = 8 - (fen[1] - '0');
         // AUDIT D (26/09/2026): an en passant square inconsistent with the side to move (e3 with White to move)
         // made a friendly pawn "capture en passant" and crashed the engine. It is ignored, as SF does.
-        const bool ep_ok = (side == white && fen[1] == '6') || (side == black && fen[1] == '3');
+        // (audit 26/11/2026) The file is checked too: "z6" or "A6" gave a square off the board.
+        const bool ep_ok = file >= 0 && file < 8 && ((side == white && fen[1] == '6') || (side == black && fen[1] == '3'));
         enpassant = ep_ok ? rank * 8 + file : no_sq;
-        fen += 2;
+        fen += fen[1] ? 2 : 1;
     }
     else
     {
         enpassant = no_sq;
-        fen++;
+        if (*fen) fen++;
     }
 
     // Skip space and parse halfmove clock (fifty-move counter)
@@ -271,18 +273,6 @@ void parse_fen(const char* fen)
             while (*fen >= '0' && *fen <= '9') fen++;
         }
     }
-
-    // Move number: the time management uses it as game ply (TmFenPly, 05/10/2026, core audit):
-    // from .epd books (UHO "... 0 9") the game does not start at ply 0. Same rule as SF: 2*(fullmove-1) + black.
-    if (*fen == ' ')
-    {
-        fen++;
-        int fullmove = 0;
-        while (*fen >= '0' && *fen <= '9') fullmove = fullmove * 10 + (*fen++ - '0');
-        if (fullmove > 1)
-            g_fen_ply = 2 * (fullmove - 1);
-    }
-    g_fen_ply += side == black;
 
     // Build occupancy bitboards
     for (int piece = P; piece <= K; piece++)
@@ -334,6 +324,18 @@ void parse_fen(const char* fen)
     if (enpassant != no_sq &&
         !(pawn_attacks[side ^ 1][enpassant] & bitboards[side == white ? P : p]))
         enpassant = no_sq;
+    // Audit 25/11/2026: the square must also be one a double push can have left behind: the opponent's pawn on the
+    // square it reached, the passed square and the pawn's start square empty. Otherwise the en passant capture removed
+    // a pawn that was not there, or put two pieces on one square ("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1" was played e5d6).
+    if (enpassant != no_sq) {
+        U64 all = 0;
+        for (int pc = P; pc <= k; pc++)
+            all |= bitboards[pc];
+        const int reached = side == white ? enpassant + 8 : enpassant - 8;   // a8 = 0: White captures towards row 0
+        const int start = side == white ? enpassant - 8 : enpassant + 8;
+        if (!(bitboards[side == white ? p : P] >> reached & 1) || (all >> enpassant & 1) || (all >> start & 1))
+            enpassant = no_sq;
+    }
 
     // AUDIT D (27/09/2026): castling rights inconsistent with the board. The engine knows only classic
     // castling (king on e1/e8, rooks in the corners); a Chess960 or wrong FEN with "KQkq" and the king elsewhere

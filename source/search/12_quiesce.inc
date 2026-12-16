@@ -2,6 +2,18 @@
 // and back) and the quiescence search (block 5 of 8.1, in our form since 17/10/2026).
 // Part of threads.cpp: NOT a translation unit of its own.
 
+// TRIUMV_SEARCH_CC, the System V convention of the recursive search functions: defined in 09_history.inc (since
+// 25/11/2026 the evaluation path uses it too).
+
+// The stop test of the search (29/11/2026): the global stop flag, or the node cap of a RootBudget scan on this thread
+// (14_deepen.inc root_budget). The cap stops only the main thread's scan, the other threads go on. Outside a capped scan
+// the second test reads one flag (td.rb_scan) next to the node counter, in a cache line every node touches; td.rb_cap
+// is read only during a scan. With RootBudget or RbScanCap at 0 in the release the second test compiles away.
+static inline bool search_stopped(const ThreadData &td) {
+  return stop_threads.load(std::memory_order_relaxed) ||
+         (RootBudget && RbScanCap && td.rb_scan && td.nodes >= td.rb_cap);
+}
+
 // ============================================================================
 // HASH TABLE: reading and writing in the units and conventions of the search
 // The depth is stored shifted by 3: -1 = quiescence, -2 = evaluation only, -3 = empty.
@@ -48,8 +60,7 @@ static inline int from_hash_value(int v, int ply, int fifty) {
   return need > 100 - fifty ? side * (TB_WIN_FLOOR - 1) : v - side * ply;
 }
 
-// Reading and writing go through tt_key (03_tables.inc): the board key plus, when on, the band of the fifty-move
-// counter (HashFiftyStep).
+// Reading and writing go through tt_key (03_tables.inc).
 static inline void hash_read(const ThreadData &td, HashView &h) {
   int move, value, depth, flag, ev;
   bool pv;
@@ -68,7 +79,10 @@ static inline void hash_read(const ThreadData &td, HashView &h) {
 }
 
 static inline void hash_write(const ThreadData &td, int value, bool pv, int bound, int depth, int move, int eval_raw) {
-  store_tt(tt_key(td), move, to_hash_value(value, td.ply), depth + HD_SHIFT, bound, 0, pv, eval_raw);
+  // Audit 25/11/2026: the depth field has 8 bits. With some lever values inside their ranges (ProbCutRed 6,
+  // ProbCutRedImp 4 at depth 3) the stored depth went below 0 and wrapped to ~255: a quiescence-level value became the
+  // deepest entry of the table. The defaults never leave [0, 255].
+  store_tt(tt_key(td), move, to_hash_value(value, td.ply), std::clamp(depth + HD_SHIFT, 0, 255), bound, 0, pv, eval_raw);
 }
 
 // Takes one ply off the entry: a bound that did not cut at sufficient depth is worth less.
@@ -79,9 +93,9 @@ static inline void hash_soften(U64 key) {
   const int dep = unpack_depth(d);
   if (dep == 0) return;
   const U64 nd = (d & ~(0xFFULL << 40)) | ((U64)(dep - 1) << 40);
-  const U64 w = e->kw ^ d;
+  const U64 w = e->kw ^ tt_bind(d);   // tt_bind: tt.h
   e->data = nd;
-  e->kw = w ^ nd;
+  e->kw = w ^ tt_bind(nd);
 }
 
 // Static evaluation of the node: from the hash when present, otherwise from the network. raw = the form stored in the
@@ -96,18 +110,14 @@ static inline int node_eval(ThreadData &td, const HashView &h, int &raw) {
   return v;
 }
 
-// Contempt (idea 3, 04/10/2026): a draw is worth -c for the side to move at the root and +c for the opponent. Aimed at
-// rating lists (CCRL: ~90% draws), not self-play. 0 = off, the old draw values.
-static inline int contempt(const ThreadData &td) {
-  // DrawDefend (13/10/2026): when behind, a draw is worth +draw_defend for the root side (see 01_params.inc).
-  // ContemptAhead (R19 §5, 03/11/2026, off at 0): the twin of DrawDefend, when ahead a draw is worth -contempt_ahead for
-  // the root side (14_deepen.inc sets it from the score the previous move closed with).
-  const int c = Contempt - (DrawDefend ? td.draw_defend : 0) + (ContemptAhead ? td.contempt_ahead : 0);
-  return c ? (td.side == td.root_side ? -c : c) : 0;
-}
+// The value of a draw for the side to move: 0. (The contempt levers that moved it, Contempt, DrawDefend, ContemptAhead
+// and ContemptOpp, were retired on 11/12/2026; the name stays where the code compares with the draw value.)
+static inline int contempt(const ThreadData &) { return 0; }
 
 // A draw with a value close to zero: +-1 depending on the node count, so that draws are not all identical.
-static inline int draw_score(const ThreadData &td) { return -1 + (int)(td.nodes & 2) + contempt(td); }
+static inline int draw_score(const ThreadData &td) {
+  return -1 + (int)(td.nodes & 2);
+}
 
 // ============================================================================
 // LEGALITY AND CHECK BEFORE MOVING
@@ -138,7 +148,9 @@ struct MoveSafety {
 };
 
 // Pins on our king, for legal_before.
-static void safety_pins(ThreadData &td, MoveSafety &s) {
+// (25/11/2026, speed, same values) Out of line: it runs at most once per node, and inlined into legal_before its loop
+// kept legal_before (the hash move's test, about once per node) out of line in turn, with its saved registers.
+__attribute__((noinline)) static void safety_pins(ThreadData &td, MoveSafety &s) {
   const int us = td.side, eoff = us == white ? 6 : 0;
   const U64 occ = td.occupancies[both];
   U64 snipers = (empty_rook_att[s.our_king] & (td.bitboards[R + eoff] | td.bitboards[Q + eoff])) |
@@ -198,9 +210,11 @@ static inline bool legal_before(ThreadData &td, MoveSafety &s, int m) {
   return !(s.pinned >> from & 1) || on_line(from, move_to(m), s.our_king);
 }
 
-static bool checks_before(ThreadData &td, MoveSafety &s, int m) {
-  PROF_GUARD(prof_gc);
-  if (!s.ready) safety_init(td, s);
+// (25/11/2026, speed, same answers) checks_before runs ~1.8 times per node (every move of the search and of the
+// quiescence) and was out of line with a full prologue (seven saved registers) for the promotion, en passant and
+// castling cases; the common move needs two table tests. As for legal_before above: the common case inline, the three
+// rare kinds of move in checks_before_slow, which repeats the whole test.
+__attribute__((noinline)) static bool checks_before_slow(ThreadData &td, MoveSafety &s, int m) {
   const int from = move_from(m), to = move_to(m), pc = move_piece(m), pt = pc - (td.side == white ? 0 : 6);
   const bool castling = get_move_castling(m) != 0;
   if (!castling && (s.checks.chk[pt] >> to & 1))
@@ -235,6 +249,15 @@ static bool checks_before(ThreadData &td, MoveSafety &s, int m) {
   return false;
 }
 
+static inline bool checks_before(ThreadData &td, MoveSafety &s, int m) {
+  PROF_GUARD(prof_gc);
+  if (!s.ready) safety_init(td, s);
+  if (m & 0xCF0000)   // castling (bit 23), en passant (bit 22), promotion (bits 16-19): the full test
+    return checks_before_slow(td, s, m);
+  const int from = move_from(m), to = move_to(m), pt = move_piece(m) - (td.side == white ? 0 : 6);
+  return (s.checks.chk[pt] >> to & 1) || ((s.checks.disc >> from & 1) && !on_line(from, to, s.their_king));
+}
+
 // ============================================================================
 // STEPS: into a child and back
 // ============================================================================
@@ -249,18 +272,27 @@ static inline bool step_in(ThreadData &td, NodeFrame *f, int m, UndoInfo &u, boo
   // played, the king was captured a ply later and the network saw a position without a king). Chess960 castling always
   // goes through the make. With -DTRIUMV_VERIFY_LEGAL the make always repeats the test and prints every disagreement.
 #ifdef TRIUMV_VERIFY_LEGAL
-  if ((!f->in_check || legal) && !td_make_move(td, m, u)) {
+  // Chess960 castling is left to the make in the normal path too (legal_before_slow accepts every one), so it is not
+  // "taken as legal" here either (audit 25/11/2026: the check printed a false alarm at every 960 castling).
+  const bool known_legal = (!f->in_check || legal) && !(g_chess960 && get_move_castling(m));
+  if (known_legal && !td_make_move(td, m, u)) {
     printf("info string LEGALITY WRONG: move %d taken as legal\n", m);
     fflush(stdout);
     td.ply--;
     td.repetition_index--;
     return false;
   }
-  if (f->in_check && !legal && !td_make_move(td, m, u)) {
+  if (!known_legal && !td_make_move(td, m, u)) {
 #else
-  td.nn_hold = f->nn_hold;   // expert holds (C2HoldDepth, C2HoldQs): read by the make, cleared right after it
+  // Expert holds (C2HoldDepth, C2HoldQs): read by the make, cleared right after it. (25/11/2026, speed, same values)
+  // Only while a hold lever is on: otherwise td.nn_hold stays 0 and the frames' value is never read (a constant test in
+  // the release, where both levers are 0).
+  const bool holds = C2HoldDepth || C2HoldQs;
+  if (holds)
+    td.nn_hold = f->nn_hold;
   const int made = td_make_move(td, m, u, (legal || !f->in_check) && !(g_chess960 && get_move_castling(m)));
-  td.nn_hold = 0;
+  if (holds)
+    td.nn_hold = 0;
   if (!made) {
 #endif
     td.ply--;
@@ -269,7 +301,6 @@ static inline bool step_in(ThreadData &td, NodeFrame *f, int m, UndoInfo &u, boo
   }
   td.nodes++;
   f->move = m;
-  f->hctx = 0;   // ThreatHist: the search's move loop rewrites it for its quiet moves
   f->captured = u.captured_piece;
   f->cont_hist = &follow_of(td)[f->in_check][is_tactical(m)][move_piece(m)][move_to(m)];
   f->cont_corr = &cont_corr_of(td)[move_piece(m)][move_to(m)];
@@ -295,7 +326,7 @@ static inline void step_out(ThreadData &td, int m, UndoInfo &u) {
 }
 
 struct NullUndo {
-  int enpassant, fifty, plies_from_null;
+  int enpassant, fifty, rev_window;
   U64 hash;
 };
 
@@ -304,18 +335,19 @@ static inline void step_in_null(ThreadData &td, NodeFrame *f, NullUndo &u) {
   td.ply++;
   u.enpassant = td.enpassant;
   u.fifty = td.fifty;
-  u.plies_from_null = td.plies_from_null;
+  u.rev_window = td.rev_window;
   u.hash = td.hash_key;
   if (td.enpassant != no_sq)
     td.hash_key ^= enpassant_keys[td.enpassant];
   td.enpassant = no_sq;
   td.hash_key ^= side_key;
   td.side ^= 1;
-  // The null move does not advance the fifty-move counter (05/10/2026).
-  td.plies_from_null = 0;
+  // The null move does not advance the fifty-move counter (05/10/2026). NullFiftyKeep 0 (re-exposed 29/11/2026 for its
+  // reconfirmation): the old rule, the counter goes up by one; step_out_null restores it either way.
+  td.fifty += !NullFiftyKeep;
+  td.rev_window = 0;   // no repetition reaches across a null move
   // The network records nothing: no piece moves, and the accumulators do not depend on the side to move.
   f->move = NULL_MOVE;
-  f->hctx = 0;
   f->captured = -1;
   f->cont_hist = &follow_of(td)[0][0][NO_PC][0];
   f->cont_corr = &cont_corr_of(td)[NO_PC][0];
@@ -325,7 +357,7 @@ static inline void step_out_null(ThreadData &td, NullUndo &u) {
   td.side ^= 1;
   td.enpassant = u.enpassant;
   td.fifty = u.fifty;
-  td.plies_from_null = u.plies_from_null;
+  td.rev_window = u.rev_window;
   td.hash_key = u.hash;
   td.ply--;
   td.repetition_index--;
@@ -361,13 +393,10 @@ __attribute__((noinline)) static bool drawn_here_slow(ThreadData &td, bool in_ch
 }
 
 static inline bool drawn_here(ThreadData &td, bool in_check) {
-  if (td.fifty <= 99) {   // same window as repeated_draw: under 4 plies no repetition is possible
-    int end = td.fifty < td.plies_from_null ? td.fifty : td.plies_from_null;
-    if (end > td.repetition_index)
-      end = td.repetition_index;
-    if (end < 4)
-      return false;
-  }
+  // Same window as repeated_draw: under 4 plies no repetition is possible (the window is kept by make and null move,
+  // threads.h, instead of three minima here).
+  if (td.fifty <= 99 && td.rev_window < 4)
+    return false;
   return drawn_here_slow(td, in_check);
 }
 
@@ -447,57 +476,15 @@ struct QsWalk {
   int corr_abs = 0;   // QsSeeCorr (R19): |correction| of the node in evaluation units, 0 in check
 };
 
-// Material balance for the side to move, with the search's piece values scaled to evaluation units (QsMatStand).
-static inline int qs_material(const ThreadData &td) {
-  const int m = (count_bits(td.bitboards[P]) - count_bits(td.bitboards[p])) * SeeValP
-              + (count_bits(td.bitboards[N]) - count_bits(td.bitboards[n])) * SeeValN
-              + (count_bits(td.bitboards[B]) - count_bits(td.bitboards[b])) * SeeValB
-              + (count_bits(td.bitboards[R]) - count_bits(td.bitboards[r])) * SeeValR
-              + (count_bits(td.bitboards[Q]) - count_bits(td.bitboards[q])) * SeeValQ;
-  return (td.side == white ? m : -m) * QsMatScale / 1024;   // in evaluation units
-}
-
-// The estimate QsMatStand compares with beta. QsMatMode 0: the material balance. QsMatMode 1: from the parent, the
-// parent's corrected evaluation seen from this side, minus what the move that led here took (the captured piece, the
-// gain of a promotion); it carries the positional part the material lacks. No estimate (no cut) when the parent was in
-// check (its evaluation is a copy from two plies up) or came from a null move.
-static inline int qs_stand_estimate(const ThreadData &td, const NodeFrame *f) {
-  if (!QsMatMode)
-    return qs_material(td);
-  const NodeFrame &par = f[-1];
-  if (par.in_check || !move_ok(par.move))
-    return -infinity;
-  int taken = 0;
-  if (par.captured >= 0) {
-    const int t = par.captured % 6;
-    taken = t == P ? SeeValP : t == N ? SeeValN : t == B ? SeeValB : t == R ? SeeValR : t == Q ? SeeValQ : 0;
-  }
-  if (get_move_promoted(par.move))
-    taken += SeeValQ - SeeValP;
-  return -par.static_eval - taken * QsMatScale / 1024;
-}
-
-#ifdef TRIUMV_QSMAT_STATS
-// Counters of QsMatStand (statistics build only): fresh evaluations of non-PV quiescence stands, shortcuts taken, and
-// shortcuts where the corrected network evaluation would have been below beta (the node would not have cut).
-#include <atomic>
-static std::atomic<long long> g_qsm_evals{0}, g_qsm_cuts{0}, g_qsm_wrong{0};
-static struct QsMatReport {
-  ~QsMatReport() {
-    if (g_qsm_evals)
-      fprintf(stderr, "QsMatStand: fresh evals %lld, shortcuts %lld (%.2f%%), network below beta %lld (%.2f%% of the "
-              "shortcuts)\n", g_qsm_evals.load(), g_qsm_cuts.load(), 100.0 * g_qsm_cuts / g_qsm_evals,
-              g_qsm_wrong.load(), g_qsm_cuts ? 100.0 * g_qsm_wrong / g_qsm_cuts : 0.0);
-  }
-} g_qsm_report;
-#endif
-
 // Pull a value that lies above beta toward beta by a mix weight (/1024); 1024 keeps the value.
 static inline int qs_pull(int value, int beta, int mix) { return (mix * value + (1024 - mix) * beta) / 1024; }
 
 // Is move m worth a search? 'seen' counts the legal moves met so far, m included. A skipped plain capture can still
 // raise 'best' to the value it was sure to reach. While the side to move is being mated, every move is searched.
-static inline bool qs_worth(ThreadData &td, const QsWalk &w, int m, bool gives, int seen, int alpha, int &best) {
+// (25/11/2026, speed, same answers) Always inline: its only caller is the walk of quiesce, once per move, and the
+// inliner had left it out of line with seven saved registers and the best value through memory.
+__attribute__((always_inline)) static inline bool qs_worth(ThreadData &td, const QsWalk &w, int m, bool gives, int seen,
+                                                           int alpha, int &best) {
   if (val_lost(best))
     return true;
   // R19 B3 (QsSeeHist off at 0, QsSeeCorr on since 03/11/2026): both exchange tests below move by `ease`: the
@@ -508,8 +495,6 @@ static inline bool qs_worth(ThreadData &td, const QsWalk &w, int m, bool gives, 
   // corrections are a few evaluation units against exchange steps of hundreds (the first step below -74 is a pawn,
   // about -208), so QsSeeCorr goes well above 1024 (03/11/2026: on the last test only, x16 left the bench unchanged).
   int ease = 0;
-  if (QsSeeHist && is_tactical(m))
-    ease += td.capt_hist[move_piece(m)][move_to(m)][victim_kind(td, m)] * QsSeeHist / 65536;
   if (QsSeeCorr)
     ease += std::min(w.corr_abs * QsSeeCorr / 1024, 256);
   // A plain capture: no check, no promotion, not a recapture, and a futility base that is a real value.
@@ -518,8 +503,7 @@ static inline bool qs_worth(ThreadData &td, const QsWalk &w, int m, bool gives, 
     if (seen > QsGate)
       return false;
     // The victim at its per-expert value (see.cpp, 28/10/2026; e.p. reads code 15, value 0 as before).
-    const int victim = piece_values_mat(td)[td.piece_on[move_to(m)] & 15] +
-                       pawn_struct_adj(td, move_to(m), td.piece_on[move_to(m)]);   // pawn structure (see.h)
+    const int victim = piece_values_mat(td)[td.piece_on[move_to(m)] & 15];
     const int fut = w.fut_base + victim * QsVictimW / 1024;
     // C2 idea 2 (21/10/2026, agent A; OFF by default, SPRT pending): a capture that gives another expert to either
     // perspective is judged by another learned regime after the move, so the stand plus the victim is a weaker bound:
@@ -542,12 +526,17 @@ static inline bool qs_worth(ThreadData &td, const QsWalk &w, int m, bool gives, 
 // QCHK (AnQsChecks, analysis mode, 09/10/2026, our idea): at the first quiescence ply called by the main search, quiet
 // moves that give check with SEE >= 0 are tried after the tactical ones; the child (in check) is a normal quiescence.
 // QCHK = false is the plain quiescence.
+// noinline (25/11/2026, speed, same values): explore<true> (analysis mode, also `go infinite`) had put quiesce<true>, its
+// only call, in line, and with it a second MoveQueue: the frame of explore<true> passed the 4 KB of the stack probe
+// (4,104-4,136 bytes against 4,088 before the inlining patches of 25/11), so every node called __chkstk. Out of line,
+// as quiesce<false> always was, the frame stays below. The game search (explore<false>) is unchanged.
 template <bool QCHK = false>
-static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
+__attribute__((noinline)) static TRIUMV_SEARCH_CC int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
   // ---- 1. Early exits -------------------------------------------------------
   td.pv_length[td.ply] = td.ply;
   // Expert holds: quiescence is below any depth limit (C2HoldDepth); C2HoldQs holds here only.
-  f->nn_hold = (unsigned char)(C2HoldDepth || C2HoldQs);
+  if (C2HoldDepth || C2HoldQs)   // read by step_in only while a hold lever is on (25/11/2026)
+    f->nn_hold = 1;
   if (alpha < contempt(td) && td_upcoming_repetition(td)) {   // a repetition is in reach: the draw is a floor
     alpha = draw_score(td);
     if (alpha >= beta)
@@ -563,6 +552,11 @@ static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
   if (f[-1].captured >= 0 && insufficient_material(td))   // material changes only with a capture
     return contempt(td);
 
+  // The correction first (p02q, 22/11/2026, speed, same values), as in the main search: corr_signal reads only the
+  // keys, the side, the fifty-move counter and the frames of the previous moves, all final here, and the hash read
+  // writes none of them. Issued before the probe, its table loads and the hash bucket load are in flight together. In
+  // check the stand is not taken and the signal is not read. A node that closes on the hash entry computes it unused.
+  const int signal = in_check ? 0 : corr_signal(td, f);
   HashView h;
   hash_read(td, h);
   f->tt_hit = h.hit;
@@ -577,31 +571,9 @@ static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
   if (in_check) {
     best = w.fut_base = -infinity;
   } else {
-    const int signal = corr_signal(td, f);
-    // QsMatStand (29/10/2026, OFF by default): stand on the material when the network would be called and the
-    // material alone, minus the margin, already reaches beta (01_params.inc).
-    const bool fresh = !(h.hit && h.eval_raw != tt_eval_none);
-    const bool mat_cut = QsMatStand && !pv && fresh && qs_stand_estimate(td, f) - QsMatStand >= beta;
-#ifdef TRIUMV_QSMAT_STATS
-    if (!pv && fresh)
-      g_qsm_evals++;
-    if (mat_cut) {
-      g_qsm_cuts++;
-      int raw_unused;
-      const int ev = corrected_eval(node_eval(td, h, raw_unused), signal + corr_signal_extra(td));
-      if (ev < beta)
-        g_qsm_wrong++;
-    }
-    // The statistics build only counts: the tree stays the one of QsMatStand 0, so the shares are not distorted by
-    // the cuts themselves (a wrong cut changes the lines that follow).
-#else
-    if (mat_cut)
-      return beta;
-#endif
-    if (C2PkStale)   // quiescence: a pawn-king miss reuses the last outputs (01_params.inc)
-      nn_set_pk_stale(td.nnpos, 1);
+    // (signal: computed before the hash probe, see above.)
     const int plain = node_eval(td, h, eval_raw);
-    f->static_eval = best = corrected_eval(plain, signal + corr_signal_extra(td));
+    f->static_eval = best = corrected_eval(plain, signal);
     // A hash bound on the right side is a better estimate than the evaluation.
     if (h.hit && val_known(h.value) && !val_decided(h.value) && bound_covers(h.bound, h.value > best))
       best = h.value;
@@ -615,7 +587,7 @@ static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
     alpha = std::max(alpha, best);
     w.fut_base = f->static_eval + by_exp4(w.ex, QsFut0, QsFut1, QsFut2, QsFut3);
     if (QsSeeCorr)
-      w.corr_abs = std::abs(signal + corr_signal_extra(td)) / CorrEvalDiv;
+      w.corr_abs = std::abs(signal) / CorrEvalDiv;
     if (C2SwitchQs)
       c2_mat_init(td, w.cm);
   }
@@ -632,7 +604,8 @@ static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
     if (!gen_legal && !legal_before(td, safety, m))
       continue;
     const bool gives = checks_before(td, safety, m);
-    if (!qs_worth(td, w, m, gives, ++seen, alpha, best))
+    ++seen;
+    if (!qs_worth(td, w, m, gives, seen, alpha, best))
       continue;
 
     UndoInfo u;
@@ -675,7 +648,7 @@ static int quiesce(ThreadData &td, NodeFrame *f, int alpha, int beta, bool pv) {
         f[1].in_check = true;
         const int value = -quiesce<false>(td, f + 1, -beta, -alpha, pv);
         step_out(td, qm, u);
-        if (stop_threads.load(std::memory_order_relaxed))
+        if (search_stopped(td))
           return 0;
         if (value > best) {
           best = value;

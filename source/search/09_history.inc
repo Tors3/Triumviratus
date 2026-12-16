@@ -1,6 +1,24 @@
 // search/09_history.inc -- Static evaluation, move statistics, correction of the evaluation.
 // Part of threads.cpp: NOT a translation unit of its own.
 
+// (17/11/2026, speed, same values) The recursive search functions (quiesce, explore, move_loop) use the System V
+// calling convention on Windows: it has no callee-saved xmm6-15, so their prologues and epilogues no longer save and
+// restore vector registers at every node (explore saved five per call). Calls between the three follow the same
+// convention; a call to an ordinary function still finds xmm6-15 preserved by that callee. Xeon (PGO, xperf 6 rounds,
+// three code layouts): -0.08% cycles per node in the middlegame, -0.26% in endgames (every layout), -0.2/-0.3%
+// instructions, bench unchanged.
+// (25/11/2026, speed, same values) The evaluation path too: node_open and node_evaluate (13_search.inc),
+// static_evaluate (below), nn_pos_eval (bridge) and cn::evaluate. cn::evaluate, an ordinary function calling the System
+// V leaves of the network, saved and restored the ten xmm6-15 at every evaluation; with the whole chain in System V
+// nobody has them to keep. An ordinary function on the chain would have to save them in turn, so every caller on the
+// hot path is in the same convention (the others, at the root and in the plan, are cold).
+// (Moved here from 12_quiesce.inc on 25/11/2026: static_evaluate below needs it.)
+#if defined(_WIN32) && defined(__clang__)
+#define TRIUMV_SEARCH_CC __attribute__((sysv_abi))
+#else
+#define TRIUMV_SEARCH_CC
+#endif
+
 // ============================================================================
 // EVALUATION
 // ============================================================================
@@ -33,7 +51,7 @@ static inline int td_nn_eval(ThreadData &td) {
     nn_dirty_catch_up(td);
   }
   nn_verify_sync(td);
-  return nn_pos_eval(td.nnpos, td.bitboards, td.occupancies, td.piece_on, td.side == white, td.fifty);
+  return nn_pos_eval(td.nnpos, td.bitboards, td.occupancies, td.piece_on, td.side == white, td.fifty, &td.nn_disagree);
 }
 
 // The evaluation is damped with the fifty-move counter: v * (199 - fifty) / 199. The hash keeps the value WITHOUT the
@@ -58,8 +76,9 @@ static inline int eval_unfade(int v, int fifty) {
 static inline int eval_refade(int v, int fifty) {
   if (fifty > 100) fifty = 100;
   // The same truncation as the bridge (nn_scale, nn_finalize: v - v*f/199), so the same position has the same value
-  // fresh, from the cache or from the hash (05/10/2026; before, v * (199 - fifty) / 199).
-  return v - v * fifty / 199;
+  // fresh, from the cache or from the hash (05/10/2026; before, v * (199 - fifty) / 199). EvalRefadeBridge 0
+  // (re-exposed 29/11/2026 for its reconfirmation): the old formula.
+  return EvalRefadeBridge ? v - v * fifty / 199 : v * (199 - fifty) / 199;
 }
 
 // Expert of the network (material band) by number of pieces: <= 9, 10-15, 16-23, >= 24, the bands of the network's
@@ -104,7 +123,7 @@ static inline int eg_scale(const ThreadData &td) {
   return 100;
 }
 
-static inline int static_evaluate(ThreadData &td) {
+static inline TRIUMV_SEARCH_CC int static_evaluate(ThreadData &td) {
   int v = (int)((long long)(net_evaluate(td) - C2StmOffset) * EvalUnits / 1024);
   if (EgScaleOcb != 100 || EgScaleRook != 100 || EgScaleWing != 100) {
     const int s = eg_scale(td);
@@ -148,8 +167,8 @@ static inline int units_to_print_cp(int v) {
 // MOVE STATISTICS
 // ============================================================================
 
-// Piece values: one per-expert table for the whole engine since 28/10/2026 (piece_values_mat, see.cpp; the inherited
-// unit_value table of the search is gone).
+// Piece values: one table for the whole engine since 28/10/2026 (piece_values_mat, see.cpp; the inherited unit_value
+// table of the search is gone).
 
 // Every statistic of the engine (move histories, correction histories, hash-move history) is updated by
 // hist_learn, below. The former update (stat_push, in the inherited form) was removed on 17/10/2026: hist_learn with
@@ -214,11 +233,11 @@ static inline int c2_expert(const ThreadData &td, int c) {
     return (S.st[S.size - 1].dp.phase >> (4 * c)) & 15;
   return nn_router_table()[c2_sig_of(td, c) * 54 + c2_sig_of(td, c ^ 1)];
 }
-// C2Cells (26/10/2026, OFF; 01_params.inc): the cell of the node, C2 expert of the side to move (C2ExpSide as for the
-// C2 tables) x pawn-structure class, and the slot of the four-entry per-band tables each cell reads.
+// Cells (26/10/2026; offsets Cell* in 01_params.inc): the cell of the node, expert of the side to move (C2ExpSide as for
+// the C2 tables) x pawn-structure class, 24 cells.
 // Pawn class, side-independent, in this order: 0 few pawns (<= 6 in total), 1 closed (>= 3 rams: a white pawn with a
 // black pawn right in front), 2 a passed pawn on either side, 3 normal. Squares a8 = 0: north is -8, south +8.
-static inline int c2_pawn_class(const ThreadData &td) {
+static inline int pawn_class(const ThreadData &td) {
   const U64 wp = td.bitboards[P], bp = td.bitboards[p];
   if (count_bits(wp | bp) <= 6)
     return 0;
@@ -231,17 +250,9 @@ static inline int c2_pawn_class(const ThreadData &td) {
   n |= n >> 8, n |= n >> 16, n |= n >> 32;
   return ((wp & ~s) | (bp & ~n)) ? 2 : 3;
 }
-#ifdef TRIUMV_RELEASE
-static constexpr unsigned char g_cell_band[32] = {
-    C2CellBand00, C2CellBand01, C2CellBand02, C2CellBand03, C2CellBand10, C2CellBand11, C2CellBand12, C2CellBand13,
-    C2CellBand20, C2CellBand21, C2CellBand22, C2CellBand23, C2CellBand30, C2CellBand31, C2CellBand32, C2CellBand33,
-    C2CellBand40, C2CellBand41, C2CellBand42, C2CellBand43, C2CellBand50, C2CellBand51, C2CellBand52, C2CellBand53,
-    C2CellBand60, C2CellBand61, C2CellBand62, C2CellBand63, C2CellBand70, C2CellBand71, C2CellBand72, C2CellBand73};
-#else
-static unsigned char g_cell_band[32];   // filled by c2_tables_refresh (13_search.inc) at start and at every setoption
-#endif
-static inline int c2_cell(const ThreadData &td) {
-  return (c2_expert(td, C2ExpSide ? td.side ^ 1 : td.side) & 7) * 4 + c2_pawn_class(td);
+// The expert is below 6 (the loader checks every router value), so the cell is below 24.
+static inline int node_cell(const ThreadData &td) {
+  return c2_expert(td, C2ExpSide ? td.side ^ 1 : td.side) * 4 + pawn_class(td);
 }
 // Did the move just made (top state of the stack) change the expert of either perspective?
 static inline bool c2_last_switched(const ThreadData &td) {
@@ -293,7 +304,7 @@ static inline bool c2_even_trade(const ThreadData &td, int m) {
 static inline int c2_pk_skip(const ThreadData &td) { return nn_pk_skip(td.nnpos, td.bitboards, td.side == white); }
 // Conversion push with the exact pawn-king effect (C2ConvPkSrc 1, 21/10/2026): the value of the current position,
 // side to move's view, positional units. _fresh only right after this position was evaluated by the network
-// (node_evaluate, nn_last_disagree >= 0); _now at any time (catches up the dirty stack, as td_nn_eval).
+// (node_evaluate, td.nn_disagree >= 0); _now at any time (catches up the dirty stack, as td_nn_eval).
 static inline bool c2_conv_exact() {   // per-node exact effect; not with C2ConvRoot (decided at the root only)
   return (C2ConvOrder | C2ConvRed) && C2ConvPkSrc == 1 && C2ConvEffW && !C2ConvRoot;
 }
@@ -305,23 +316,7 @@ static inline int c2_pk_effect_now(ThreadData &td) {
   nn_verify_sync(td);
   return nn_pk_effect_now(td.nnpos, td.bitboards, td.occupancies, td.piece_on, td.side == white);
 }
-// The same for the position after the quiet move m of the side to move (a pawn or king move that captures nothing),
-// from the mover's view: the board is copied with the piece moved and the subnetwork is asked for the other side.
-static inline int c2_pk_skip_after(const ThreadData &td, int m) {
-  U64 bb[12];
-  std::memcpy(bb, td.bitboards, sizeof(bb));
-  const int pc = move_piece(m);
-  bb[pc] ^= (1ULL << move_from(m)) | (1ULL << move_to(m));
-  return -nn_pk_skip(td.nnpos, bb, td.side != white);
-}
-// Pawn break (28/10/2026, ours; BreakOrder/BreakRed/BreakPrune, 01_params.inc): a quiet pawn push of the side to move
-// (no capture, no promotion) that attacks an enemy pawn from its new square, in any structure. Asked before the move is
-// made (td.side is the mover).
-static inline bool pawn_break(const ThreadData &td, int m) {
-  if (kPieceKind[move_piece(m)] != P || get_move_capture(m) || get_move_promoted(m))
-    return false;
-  return (pawn_attacks[td.side][move_to(m)] & td.bitboards[td.side == white ? p : P]) != 0;
-}
+// (c2_pk_skip_after, the same value after a quiet pawn or king move, went with PkOrder on 13/12/2026.)
 // C2PawnHist: constant per expert mixed into the key of the pawn-structure history (1 = expert of the side to move,
 // 2 = pair of experts). One salt per expert, as CorrPhase has one per band for the corrections.
 static inline U64 c2_pawn_salt(const ThreadData &td) {
@@ -332,74 +327,14 @@ static inline U64 c2_pawn_salt(const ThreadData &td) {
   return C2PawnHist == 1 ? own : own ^ (salt[c2_expert(td, td.side ^ 1)] >> 7 | salt[c2_expert(td, td.side ^ 1)] << 57);
 }
 
-// ============================================================================
-// --- C2 ordering (agent ORDER) --- (21/10/2026; ideas 5 and 6 of docs/rete/C2_IDEE_FABLE_2026-10-21.md)
-// OFF by default; SPRT/SPSA pending. Parameters: 01_params.inc, block "C2 ordering" after QuietHistDecay.
-//
-// Idea 5, regime-gated chess-knowledge ordering (C2OrdReg). The ordering terms of PR4 (KingShield, AttackOrder*,
-// PassedPush, PromoOrder, Outpost*, BishopPairCapt) were tuned with one value for every material regime. Each matters
-// in a regime that one of the two C2 experts names: e_us (side to move's perspective) reads the opponent's non-pawn
-// material, e_them ours. Our shelter and the opponent's passers' stoppers depend on what the opponent has (e_us);
-// our attacks and our minors' squares on what we have (e_them). A scale per expert (/1024) multiplies each group; at
-// 1024 everywhere the tree is the identical one. The experts are one byte of the make's state (c2_experts_td): the
-// scales are read once per scoring pass, and only with C2OrdReg on.
-// ============================================================================
-struct C2RegScales {
-  int ks;      // C2KsExp[e_us]: KingShield
-  int atk;     // C2AtkExp[e_them]: AttackOrder, AttackOrderQ
-  int pass;    // C2PassExp[e_us]: PassedPush, PromoOrder
-  int minor;   // C2MinorExp[e_them]: OutpostOrder, OutpostOrderB, BishopPairCapt
-};
-// `us` = the side whose terms are scaled: the side to move while ordering; the side that has just moved in the two
-// reduction credits (13_search.inc), which run after the move is made.
-static inline C2RegScales c2_reg_scales(const ThreadData &td, int us) {
-  const int e = c2_experts_td(td);
-  const int eu = (e >> (4 * us)) & 7, et = (e >> (4 * (us ^ 1))) & 7;
-  const int ks[8] = {C2KsExp0, C2KsExp1, C2KsExp2, C2KsExp3, C2KsExp4, C2KsExp5, C2KsExp6, C2KsExp7};
-  const int atk[8] = {C2AtkExp0, C2AtkExp1, C2AtkExp2, C2AtkExp3, C2AtkExp4, C2AtkExp5, C2AtkExp6, C2AtkExp7};
-  const int pass[8] = {C2PassExp0, C2PassExp1, C2PassExp2, C2PassExp3, C2PassExp4, C2PassExp5, C2PassExp6, C2PassExp7};
-  const int minor[8] = {C2MinorExp0, C2MinorExp1, C2MinorExp2, C2MinorExp3,
-                        C2MinorExp4, C2MinorExp5, C2MinorExp6, C2MinorExp7};
-  return {ks[eu], atk[et], pass[eu], minor[et]};
-}
-// One term v of a group with scale s (/1024). The terms stay below 40,000 and the scales below 4,097: no overflow.
-static inline int c2_reg_apply(int v, int s) { return v * s / 1024; }
+// (C2 ordering, 21/10/2026, ideas 5 and 6 of docs/rete/C2_IDEE_FABLE_2026-10-21.md, both retired on 13/12/2026. Idea
+// 5 scaled the chess-knowledge ordering terms by regime (C2OrdReg); most of those terms had been retired already. Idea
+// 6, PkHistW, was a quiet-move history [piece][to] keyed by the signs of the most variable pawn-king outputs against
+// their medians, a coarser key than the exact pawn structure; it was level with Lex Hortensia at 1024 and at 2048.)
 
-// Idea 6, structure history keyed by the pawn-king signature (C2StructHistW). The pawn history (pawn_row) is keyed by
-// the exact pawn structure, so nothing passes from one structure to the next. Consilium Plebis's pawn-king subnetwork
-// groups structures the network reads alike: the signs of its C2StructHistBits most variable outputs against their
-// medians (nn_pk_signature, the key of CorrPkW; ~230 values over the bench at 12 bits). A quiet-move table [piece][to]
-// per signature learns "the plan for this kind of structure" once. It differs from C2PawnHist (the exact key salted by
-// expert: finer, not coarser) and from CorrPkW (a correction, not moves). Ordering only: the reductions and the history
-// pruning keep reading the flat tables (the lesson of ThreatHist). Cache hit only (compute = 0): the subnetwork is
-// never run for this key; on a miss (-1) there is no term and no update. A one-entry memo per thread keeps the key of
-// the last position asked (the update of a node asks it once per quiet move learned).
-struct alignas(64) C2StructMemo {
-  U64 hash;
-  int bits, key;
-};
-static C2StructMemo g_c2_struct_memo[MAX_THREADS];
-static inline int c2_struct_key(const ThreadData &td) {
-  C2StructMemo &mm = g_c2_struct_memo[td.thread_id];
-  const int bits = std::clamp(C2StructHistBits, 1, 12);   // the table has 1 << 12 rows
-  if (mm.hash == td.hash_key && mm.bits == bits)
-    return mm.key;
-  const long long s = nn_pk_signature(td.nnpos, td.bitboards, td.side == white, bits, 0);
-  if (s >= 0)   // misses are not kept: the entry may be in the cache at the next question
-    mm.hash = td.hash_key, mm.bits = bits, mm.key = (int)s;
-  return (int)s;
-}
-// The row of the current position, or null on a cache miss.
-static inline PieceToRow *c2_struct_row(const ThreadData &td) {
-  const int k = c2_struct_key(td);
-  return k >= 0 ? &g_stats.struct_rows[k] : nullptr;
-}
-
-// Slot of the four-entry per-band tables for this node: the piece band of Consilium (net_phase), or with C2Cells the
-// slot of the node's cell (C2CellBand). Every per-band lookup of the search goes through here.
+// Slot of the four-entry per-band tables for this node: the piece band (net_phase). Every per-band lookup of the
+// search goes through here (the cell form C2Cells was removed on 14/12/2026).
 static inline int search_band(const ThreadData &td) {
-  if (C2Cells)
-    return g_cell_band[c2_cell(td)];
   return net_phase(count_bits(td.occupancies[both]));
 }
 
@@ -430,17 +365,44 @@ static inline int ttm_grav(int e)    { return by_exp4(e, TtmGrav0, TtmGrav1, Ttm
 // closer to the limit (keeps more); higher G: it forgets sooner. The int16 clamp never acts at G = 1024.
 // (20/10/2026) The quotient in double instead of the 64-bit division (same values, checked call by call) was neutral
 // in the release build on the Xeon (-0.15% cycles in the middlegame, -0.03% in endgames): not kept.
+// (25/11/2026, speed, same values) Every gravity parameter is 1024 in the release: then the test of the gravity is a
+// constant and the general path below is never compiled into the updates.
+// (28/11/2026) The correction gravities left 1024 with the correction-block SPSA (BAKE CORR24), so they are no
+// longer part of the test: the correction updates pass their gravity and take the general path at run time through
+// the grav == 1024 check, while every other table keeps the folded path.
+#ifdef TRIUMV_RELEASE
+static constexpr bool kGravFlat = HlGrav0 == 1024 && HlGrav1 == 1024 && HlGrav2 == 1024 && HlGrav3 == 1024 &&
+                                  HlCGrav0 == 1024 && HlCGrav1 == 1024 && HlCGrav2 == 1024 && HlCGrav3 == 1024 &&
+                                  TtmGrav0 == 1024 && TtmGrav1 == 1024 && TtmGrav2 == 1024 && TtmGrav3 == 1024;
+#else
+static constexpr bool kGravFlat = false;
+#endif
+// kFlat: the folded path of kGravFlat; the correction updates pass false (their gravities are not all 1024).
+template <bool kFlat = kGravFlat>
 static inline void hist_learn(int16_t &e, int bonus, int limit, int grav) {
   const int b = std::clamp(bonus, -limit, limit);
   const int v = e;
-#if defined(__AVX2__) && !defined(__AVX512F__)
+#if defined(__AVX2__)
   // (29/10/2026 night, speed, same values) At the default gravity G = 1024 (every expert in the release) the quotient
   // is v*|b| / limit with the same truncation, and it fits 32 bits (|v| <= 32767, |b| <= limit <= 32000, the largest
-  // limit of 01_params.inc). -0.8% / -1.5% cycles (mg / eg) on the Xeon avx2 variant; kept off the AVX-512 builds,
-  // where it measured +0.2% / +0.4%.
-  if (grav == 1024) {
+  // limit of 01_params.inc). -0.8% / -1.5% cycles (mg / eg) on the Xeon avx2 variant. On AVX-512 it measured +0.2% /
+  // +0.4% on 29/10 and was kept off there; (17/11/2026) on AVX-512 too, measured together with the scalar history
+  // reads of quiet_vec_score (11_queue.inc, the numbers are there).
+  // (25/11/2026, speed, same values) No clamp to +-32767 on this path: it never acts. With |v| <= 32767 and |b| <=
+  // limit <= 32767 the result v + b - trunc(v|b|/limit) keeps |result| <= 32767: when v and b have the same sign,
+  // |result| < |v|(1 - |b|/limit) + |b| + 1 <= 32767 - |b|(32767 - limit)/limit + 1, an integer below 32768; with
+  // opposite signs |result| <= max(|v|, |b|). Every writer keeps |v| <= 32767 (the general path clamps, the starting
+  // values and the decay between searches stay inside), so the invariant holds. -DTRIUMV_VERIFY_HISTCLAMP checks it.
+  if (kFlat || grav == 1024) {
     const int pull = v * (b < 0 ? -b : b) / limit;
-    e = (int16_t)std::clamp(v + b - pull, -32767, 32767);
+#ifdef TRIUMV_VERIFY_HISTCLAMP
+    if (v + b - pull < -32767 || v + b - pull > 32767) {
+      printf("info string HISTCLAMP WRONG: v %d b %d limit %d\n", v, b, limit);
+      fflush(stdout);
+      abort();
+    }
+#endif
+    e = (int16_t)(v + b - pull);
     return;
   }
 #endif
@@ -450,56 +412,36 @@ static inline void hist_learn(int16_t &e, int bonus, int limit, int grav) {
 // Same rule for an int statistic (tt_move_hist).
 static inline void hist_learn(int &e, int bonus, int limit, int grav) {
   const int b = std::clamp(bonus, -limit, limit);
-  const long long pull = (long long)e * (b < 0 ? -b : b) * grav / ((long long)limit * 1024);
+  // At G = 1024 (kGravFlat) x * 1024 / (limit * 1024) truncates as x / limit: the same quotient (25/11/2026).
+  const long long pull = kGravFlat ? (long long)e * (b < 0 ? -b : b) / limit
+                                   : (long long)e * (b < 0 ? -b : b) * grav / ((long long)limit * 1024);
   e = (int)((long long)e + b - pull);
 }
 
-// Amount of a reward or penalty at depth d: min(mul*d - sub + q*d*d/64, cap), q per expert (HlDepthQ; 0 = the old
-// linear form). Every reward and penalty by depth comes from here.
-static inline int hist_amount(int e, int depth, int mul, int sub, int cap) {
-  const int q = by_exp4(e, HlDepthQ0, HlDepthQ1, HlDepthQ2, HlDepthQ3);
-  return std::min(mul * depth - sub + q * depth * depth / 64, cap);
+// Amount of a reward or penalty at depth d: min(mul*d - sub, cap). Every reward and penalty by depth comes from here.
+static inline int hist_amount(int, int depth, int mul, int sub, int cap) {
+  return std::min(mul * depth - sub, cap);
 }
 
 // The updates themselves (continuations, the quiet set, captures, corrections) and the events that call them are in
 // 13_learn.inc (C5a, 27/10/2026).
 
 // ============================================================================
-// QUIET HISTORY BY THREAT CONTEXT (ThreatHist, block 1 of 8.1)
-// The same quiet move means different things when the piece escapes a threat or walks into one. Context, two bits:
-// 1 = the from-square is threatened, 2 = the to-square is. Threatened = attacked by an enemy piece of lower value
-// (the attack that costs material even on a defended square): for a pawn a pawn, for a knight or bishop a pawn, for a
-// rook a minor piece or a pawn, for a queen also a rook. The king and promotions have no context. The maps are the
-// ones score_quiets already builds (MoveQueue::menace); a single move (hash move, evasions) asks the squares.
-// Origin: indexing the quiet history by threats is a known idea (other engines, e.g. Ethereal). Ours: the
-// lower-value context, the factored form and the weights.
-//
-// Factored form: the flat table (index key) receives every update; three correction tables, one per context, learn
-// only how the move does in that context against its flat history. The ordering reads the sum (qh_order); the
-// reductions and the history pruning read the flat table only (qh_main), so their parameters keep their meaning.
-// ThreatCtxW = weight of the correction in the ordering, ThreatCtxUpd = scale of its update (/1024).
-// ThreatHist 0 = no context (ctx is always 0: flat table only, bench 137419); 1-3 = factored form (3 is used by the
-// tuning runs and tests, bench 270429).
-//
-// History: 16/10/2026, the earlier form with separate tables per context lost (H0, -3.32 +- 1.93 over 33,510 games at
-// 8+0.08): its context repeated the lesser[] map of the fixed threat term, it split the updates of a move over four
-// tables, and it also entered the reductions and the history pruning. Factored form after a short SPSA: -0.89 +- 4.25
-// over 6,626 games. The separate-table forms (1, and 2 = any attacker) were removed on 17/10/2026.
-static inline int qh_order(const ThreadData &td, int side, int key, int ctx) {
-  const int16_t *h = td.quiet_hist[side];
-  return h[key] + (ctx ? h[QH_SIZE + ((ctx - 1) << 12) + key] * ThreatCtxW / 1024 : 0);
-}
-static inline int qh_main(const ThreadData &td, int side, int key, int) {
+// QUIET HISTORY: one flat table per side, index key = from | to<<6 | promotion type<<12. (The threat-context
+// correction tables of ThreatHist, block 1 of 8.1, were retired on 11/12/2026.)
+static inline int qh_order(const ThreadData &td, int side, int key) {
   return td.quiet_hist[side][key];
 }
-static inline void qh_push(ThreadData &td, int side, int key, int ctx, int bonus, int grav) {
-  int16_t *h = td.quiet_hist[side];
-  hist_learn(h[key], bonus, LIM_QUIET, grav);
-  if (ctx)
-    hist_learn(h[QH_SIZE + ((ctx - 1) << 12) + key], bonus * ThreatCtxUpd / 1024, LIM_QUIET, grav);
+static inline int qh_main(const ThreadData &td, int side, int key) {
+  return td.quiet_hist[side][key];
+}
+static inline void qh_push(ThreadData &td, int side, int key, int bonus, int grav) {
+  hist_learn(td.quiet_hist[side][key], bonus, LIM_QUIET, grav);
 }
 
-// Is square sq threatened for our piece of type pt? Same definition as the maps of score_quiets, node occupancy.
+// Is square sq threatened for our piece of type pt? Attacked by an enemy piece of lower value (for a pawn a pawn, for
+// a knight or bishop a pawn, for a rook a minor piece or a pawn, for a queen also a rook), node occupancy. Read by the
+// futility by move class (FutThr*, 13_search.inc) when the queue's maps are not built yet.
 static inline bool square_menaced(const ThreadData &td, int sq, int pt) {
   const int us = td.side, eoff = us == white ? 6 : 0;
   const U64 occ = td.occupancies[both];
@@ -512,16 +454,6 @@ static inline bool square_menaced(const ThreadData &td, int sq, int pt) {
   if ((knight_attacks[sq] & en) || (get_bishop_attacks(sq, occ) & eb))
     return true;
   return pt == Q && (get_rook_attacks(sq, occ) & er);
-}
-
-// Threat context of one quiet move from its two squares (hash move before the maps exist, evasions).
-static inline int quiet_ctx_slow(const ThreadData &td, int m) {
-  if (!ThreatHist || get_move_promoted(m))
-    return 0;
-  const int pt = kPieceKind[move_piece(m)];
-  if (pt == K)
-    return 0;
-  return (int)square_menaced(td, move_from(m), pt) | (int)square_menaced(td, move_to(m), pt) << 1;
 }
 
 // ============================================================================
@@ -577,34 +509,18 @@ static inline U64 c2_corr_salt(const ThreadData &td) {
 static inline U64 corr_phase_key(const ThreadData &td) {
   if (CorrC2Key)
     return c2_corr_salt(td);
-  // C2Cells 1: the key of the cell's slot (four keys, as with the piece bands: a piece count inside that band selects it
-  // from the same table); 2: one key per cell (32). 26/10: with 2 the tables lost -21.3 +- 16.8 over 458 games at 60k
-  // nodes (each cell's corrections learn from an eighth of the data), stopped for the test of 1.
-  static constexpr int slot_count[4] = {2, 12, 20, 30};
-  const U64 k = C2Cells >= 2 ? (U64)(c2_cell(td) + 1) * 0x9E3779B97F4A7C15ULL
-              : corr_phase_keys_by_count[C2Cells ? slot_count[search_band(td)] : count_bits(td.occupancies[both])];
-  return (CorrPhaseQueen && (td.bitboards[Q] | td.bitboards[q])) ? k ^ 0x6A09E667F3BCC909ULL : k;
-}
-
-// CorrFifty (ours, 05/10/2026): the systematic error on one structure changes with the
-// distance from the fifty-move rule (the evaluation is damped by the counter, and in long endgames the position is
-// worth something else). A constant per band of CorrFiftyStep plies (at most 16 bands), mixed into the pawn and
-// non-pawn keys, separates the corrections. At 0 the key is the usual one.
-static inline U64 corr_fifty_key(const ThreadData &td) {
-  static constexpr U64 keys[16] = {0, 0x78FAC4B00841A538ULL, 0x5EB2C61E9C3747D9ULL, 0x59701BD515B6EE59ULL,
-                                   0x2FEFFD3F283182A5ULL, 0x2DBE4F221F31A14FULL, 0xE19215DA308D5DA7ULL,
-                                   0x4AA99EFB91350BC7ULL, 0xC9C3DD626F1AE010ULL, 0x642CD00D7AA43578ULL,
-                                   0x4E3591F9E5FC0494ULL, 0x3FBCACD31257FB99ULL, 0x0C995B8887B93F26ULL,
-                                   0x8408B9E4AF9644A9ULL, 0x10A6D573C576C901ULL, 0x5DDBAD22D85BAB7BULL};
-  return CorrFiftyStep ? keys[std::min(td.fifty / CorrFiftyStep, 15)] : 0;
+  if (!CorrPhase)   // CorrPhase 0 (re-exposed 29/11/2026 for its reconfirmation): one table for every band, no salt
+    return 0;
+  // (C2Cells, removed on 14/12/2026, keyed these tables by the cell's slot or by the cell; one key per cell lost
+  // -21.3 +- 16.8 over 458 games at 60k nodes on Consilium Plebis.)
+  return corr_phase_keys_by_count[count_bits(td.occupancies[both])];
 }
 
 static int corr_signal(const ThreadData &td, const NodeFrame *f) {
   PROF_GUARD(prof_corr);
   const int us = td.side;
   const U64 phk = corr_phase_key(td);
-  const U64 fk = corr_fifty_key(td);
-  const U64 kp = td.pawn_key ^ phk ^ fk, km = td.mm_key[0] ^ phk, kw = td.np_key[white] ^ fk, kb = td.np_key[black] ^ fk;
+  const U64 kp = td.pawn_key ^ phk, km = td.mm_key[0] ^ phk, kw = td.np_key[white], kb = td.np_key[black];
   const int pawn = corr_slot(td, kp, us).pawn;
   const int minor = corr_slot(td, km, us).minor;
   const int npw = corr_slot(td, kw, us).np_white;
@@ -634,25 +550,8 @@ static int corr_signal(const ThreadData &td, const NodeFrame *f) {
   return (int)((long long)s * by_exp4(ex, CorrGain0, CorrGain1, CorrGain2, CorrGain3) / 1024);
 }
 
-// CorrExpertW (06/10/2026): a pawn table per expert of the network, added to the shared corrections instead of
-// replacing their key (as CorrPhase does). The shared table stays as the base; the per-expert one learns only the
-// expert's own difference. The term enters the evaluation but NOT n.signal, which steers RFP, LMR and the singular
-// extension, so that only accuracy is measured. At 0 the term is 0.
-static inline U64 corr_expert_key(const ThreadData &td) {
-  static constexpr U64 keys[4] = {0x3C6EF372FE94F82BULL, 0xA54FF53A5F1D36F1ULL, 0x510E527FADE682D1ULL,
-                                  0x9B05688C2B3E6C1FULL};
-  const int pcs = count_bits(td.occupancies[both]);
-  const int band = CorrExpertBands == 2 ? (pcs <= 15 ? 0 : 3) : search_band(td);
-  return td.pawn_key ^ keys[band];
-}
-
 // (CorrPkW, a correction keyed by the signs of the pawn-king subnetwork outputs, closed negative at 12 and 16 bits and
-// removed 04/11/2026; nn_pk_signature stays for the structure history above.)
-static inline int corr_signal_extra(const ThreadData &td) {
-  if (CorrExpertW)
-    return CorrExpertW * static_cast<int16_t (*)[2]>(td.st_corr_x)[corr_expert_key(td) & td.st_corr_mask][td.side];
-  return 0;
-}
+// removed 04/11/2026.)
 
 static inline int corrected_eval(int v, int signal) {
   return std::clamp(v + signal / CorrEvalDiv, -TB_WIN_FLOOR + 1, TB_WIN_FLOOR - 1);   // CorrEvalDiv: was 131072

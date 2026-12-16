@@ -49,6 +49,14 @@ static void nn_dirty_init() {
     }
 }
 
+// NN_PREBOARD (22/11/2026, speed, same board): the make saves the board before the move (NnStack::pre) and the
+// catch-up starts from it, instead of undoing the pending moves on the bitboards. On in the avx512 variant only:
+// Xeon Gold 6138 (Skylake-SP), xperf, cycles per node -0.27% middlegame / -0.47% endgame (6 rounds, every round below
+// both copies of the base; A/A 0.0%); Zen 4 (avx512icl) +0.34% / +1.03% (12 rounds), so off there and, not measured,
+// in the other variants. -DNN_NO_PREBOARD turns it off.
+#if defined(USE_AVX512) && !defined(USE_VNNI) && !defined(NN_NO_PREBOARD)
+  #define NN_PREBOARD
+#endif
 
 // Working board of the steps: bitboards per type (P..K, both colours), per colour and occupancy.
 struct NnTB {
@@ -210,17 +218,23 @@ static inline void nn_piece_threats(const NnTB &tb, const Look &look, int pc, bo
   const U64 seers = (diag & (tb.type[NN_BISHOP] | tb.type[NN_QUEEN])) | (orth & (tb.type[NN_ROOK] | tb.type[NN_QUEEN]));
 
   if constexpr (Lines) {
+    // (26/11/2026, speed, same tuples) Without a branch on the data: the tuple of every seer is written in the current
+    // slot and counted only when it is a feature (a piece behind s, the line not containing the whole move, a
+    // queen victim only for a queen seer). With no piece behind, square 63 stands in and nothing is counted. The
+    // counter is a local: built without strict aliasing, dts->n was read back after every store into the list.
+    std::uint32_t *const list = dts->list;
+    int n = dts->n;
     for (U64 rest = seers & ~skip_seers; rest; rest &= rest - 1) {
       const int from = get_ls1b_index(rest);
       const U64 line = NN_RAY(from, s);
       const U64 behind = line & (diag | orth) & targets_any;
-      if (!behind || (line & whole_move) == whole_move)
-        continue;
-      const int target = get_ls1b_index(behind);
+      const int target = get_ls1b_index(behind | (1ULL << 63));
       const int seer = look(from), victim = look(target);
-      if (nn_can_slider_threat(victim, seer))
-        nn_add_threat(dts, !put, seer, victim, from, target);
+      const int ok = int(behind != 0) & int((line & whole_move) != whole_move) & int(nn_can_slider_threat(victim, seer));
+      list[n] = nn_threat(seer, victim & 15, from, target, !put);
+      n += ok;
     }
+    dts->n = n;
   }
   if (kind == NN_KING)
     return;
@@ -296,7 +310,13 @@ static inline void nn_threat_steps(NnTB &tb, const Look &look, const NnDirtyPiec
     // (29/10/2026, speed, same accumulators) Castling on four different squares (always in chess, often in Chess960):
     // a king move, then a rook move, each skipping the lines it closes and reopens itself. Removing both and putting
     // both back opened and closed again 1.4 tuples per castling move (bench), two rows per perspective each.
-    if (count_bits((1ULL << from) | (1ULL << dp.to) | (1ULL << dp.remove_sq) | (1ULL << dp.add_sq)) == 4) {
+    // Audit 25/11/2026: each step skips the slider lines through its own two squares, which holds only when nothing
+    // stands between them. In Chess960 the king can jump over its own rook (e.g. Kd1-g1 with Re1-f1): the lines through
+    // the king's squares then also pass the rook, and a queen or rook behind kept (or lost) a threat on it. Then the
+    // general path below.
+    const bool rook_between = dp.remove_sq > std::min(from, (int)dp.to) && dp.remove_sq < std::max(from, (int)dp.to);
+    if (!rook_between &&
+        count_bits((1ULL << from) | (1ULL << dp.to) | (1ULL << dp.remove_sq) | (1ULL << dp.add_sq)) == 4) {
       nn_step_move(tb, look, pc, from, dp.to, dts);
       nn_step_move(tb, look, dp.remove_pc, dp.remove_sq, dp.add_sq, dts);
       return;
@@ -377,6 +397,16 @@ static inline void nn_make_dirty(ThreadData &td, int piece, int source, int targ
   st.computed[white] = st.computed[black] = 0;
   // Position in the stack (nn_stack_of: passers of PassedPawns v1, R4), in the same line as `computed`.
   st.idx = (std::uint8_t)(S.size - 1);
+#if defined(NN_PREBOARD)
+  // The board before this move (NnStack::pre): types over both colours, then the two occupancies, which follow the
+  // twelve bitboards in ThreadData; one 64-byte store.
+  {
+    static_assert(offsetof(ThreadData, occupancies) == offsetof(ThreadData, bitboards) + 12 * sizeof(U64),
+                  "NN_PREBOARD: occupancies right after the bitboards");
+    const __m512i lo = _mm512_loadu_si512(td.bitboards), hi = _mm512_loadu_si512(td.bitboards + 6);
+    _mm512_store_si512(S.pre[S.size - 1], _mm512_mask_or_epi64(hi, 0x3F, lo, hi));
+  }
+#endif
 
   NnDirtyPiece &dp = st.dp;
   dp.pc = (std::uint8_t)piece;
@@ -437,7 +467,7 @@ static inline void nn_make_dirty(ThreadData &td, int piece, int source, int targ
     int e1b = rt[cn_sig(n[1], bsh[1], r[1], q[1]) * 54 + cn_sig(n[0], bsh[0], r[0], q[0])];
     // Expert holds (25/10/2026, 01_params.inc, off): keep the parent's experts (C2HoldDepth, C2HoldQs: the frame said
     // so through td.nn_hold) while the true one is close enough. C2HoldRoot and C2HoldPv removed on 27/10/2026.
-    if (td.nn_hold) {
+    if ((C2HoldDepth || C2HoldQs) && td.nn_hold) {
       if (std::abs(e1w - e0w) <= C2HoldDist) e1w = e0w;
       if (std::abs(e1b - e0b) <= C2HoldDist) e1b = e0b;
     }
@@ -480,6 +510,20 @@ static inline void nn_dp_toggle(NnTB &tb, const NnDirtyPiece &dp) {  // XOR: wor
   if (dp.remove_sq != NN_SQ_NONE) nn_tb_toggle(tb, dp.remove_pc, 1ULL << dp.remove_sq);
   if (dp.add_sq != NN_SQ_NONE) nn_tb_toggle(tb, dp.add_pc, 1ULL << dp.add_sq);
 }
+#if defined(NN_MB8)
+// The same toggles on the working board held in one register (nn_dirty_catch_up): lane = type (0-5) and colour (6-7).
+static inline __m512i nn_tbv_toggle(__m512i v, int pc, U64 b) {
+  const unsigned c = pc >= 6, k = (unsigned)pc - 6 * c;
+  return _mm512_mask_xor_epi64(v, (__mmask8)((1u << k) | (1u << (6 + c))), v, _mm512_set1_epi64((long long)b));
+}
+static inline __m512i nn_dpv_toggle(__m512i v, const NnDirtyPiece &dp) {
+  v = nn_tbv_toggle(v, dp.pc, 1ULL << dp.from);
+  if (dp.to != NN_SQ_NONE) v = nn_tbv_toggle(v, dp.pc, 1ULL << dp.to);
+  if (dp.remove_sq != NN_SQ_NONE) v = nn_tbv_toggle(v, dp.remove_pc, 1ULL << dp.remove_sq);
+  if (dp.add_sq != NN_SQ_NONE) v = nn_tbv_toggle(v, dp.add_pc, 1ULL << dp.add_sq);
+  return v;
+}
+#endif
 // First the arrival squares are emptied, then the starting pieces are put back: in Chess960 castling the squares
 // overlap.
 static inline void nn_mb_undo(int *mb, const NnDirtyPiece &dp) {
@@ -528,24 +572,54 @@ static inline void nn_dirty_catch_up(ThreadData &td) {
   if (first >= last)
     return;
   NnTB tb;
+#if defined(NN_PREBOARD)
+  // The board before the first pending move, as the make saved it (the root is state 0, first >= 1 always).
+  {
+    const std::uint64_t *pre = S.pre[first];   // the type of S.pre (U64 is unsigned long long, uint64_t is not on Linux)
+    for (int t = 0; t < 6; t++)
+      tb.type[t] = pre[t];
+    tb.color[white] = pre[6];
+    tb.color[black] = pre[7];
+    tb.occ = pre[6] | pre[7];
+  }
+#else
   for (int t = 0; t < 6; t++)
     tb.type[t] = td.bitboards[t] | td.bitboards[t + 6];
   tb.color[white] = td.occupancies[white];
   tb.color[black] = td.occupancies[black];
   tb.occ = td.occupancies[both];
+#endif
 #if defined(NN_MB8)
   alignas(64) std::int8_t mb8[64];
   __m512i b8 = _mm512_load_si512(td.pc8);
+  // (26/11/2026, speed, same bitboards) The working board is undone in one register as well, like the byte board:
+  // lanes 0-5 the six types over both colours, 6-7 the two colours, every toggle one masked XOR (nn_dpv_toggle). The
+  // toggles in memory read back each word of tb right after writing it, a chain of store-to-load waits that the Zen 4
+  // paid dearly (profile of 26/11: nn_tb_toggle 34 cycles per node, 5 on the Xeon, which reads the saved board,
+  // NN_PREBOARD). tb is written once, after the undo.
+  static_assert(offsetof(ThreadData, occupancies) == offsetof(ThreadData, bitboards) + 12 * sizeof(U64),
+                "the colour lanes are loaded right after the twelve bitboards");
+  static_assert(offsetof(NnTB, color) == 6 * sizeof(U64) && offsetof(NnTB, occ) == 8 * sizeof(U64),
+                "types and colours fill the first 64 bytes of NnTB");
+  __m512i tv = _mm512_or_si512(_mm512_maskz_loadu_epi64(0x3F, td.bitboards), _mm512_maskz_loadu_epi64(0x3F, td.bitboards + 6));
+  tv = _mm512_mask_loadu_epi64(tv, 0xC0, td.bitboards + 6);   // lanes 6-7: bitboards[12-13] = occupancies[white, black]
   for (int i = last - 1; i >= first; i--) {
-    nn_dp_toggle(tb, S.st[i].dp);
+    tv = nn_dpv_toggle(tv, S.st[i].dp);
     b8 = nn_b8_undo(b8, S.st[i].dp);
+  }
+  _mm512_storeu_si512(reinterpret_cast<void *>(&tb), tv);
+  {
+    const __m256i hi = _mm512_extracti64x4_epi64(tv, 1);   // lanes 4-7
+    tb.occ = (U64)_mm256_extract_epi64(hi, 2) | (U64)_mm256_extract_epi64(hi, 3);
   }
   _mm512_store_si512(mb8, b8);
 #else
   alignas(64) int mb[64];
   std::memcpy(mb, td.piece_on, sizeof(mb));
   for (int i = last - 1; i >= first; i--) {
+  #if !defined(NN_PREBOARD)
     nn_dp_toggle(tb, S.st[i].dp);
+  #endif
     nn_mb_undo(mb, S.st[i].dp);
   }
 #endif

@@ -17,9 +17,9 @@
 
 // Define version information
 #ifdef TRIUMV_POS_SOLVER
-#define VERSION " - 8.1 Pos Solver"   // analysis build (search/01_params.inc, PSV)
+#define VERSION " - 9.0 Pos Solver"   // analysis build (search/01_params.inc, PSV)
 #else
-#define VERSION " - 8.1"
+#define VERSION " - 9.0"
 #endif
 #define AUTHOR "Francesco Torsello"
 #define NAME "Triumviratus"
@@ -112,7 +112,6 @@ extern U64 repetition_table[2048];
 extern int repetition_index;
 extern int ply;
 extern int fifty;
-extern int g_fen_ply;   // game ply of the given FEN: 2*(fullmove-1) + black to move (TmFenPly, 05/10/2026)
 
 // Time control variables
 extern int quit;

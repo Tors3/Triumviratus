@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include "nn_dirty.h"            // C2 piece values (agent SEE): the expert pair on the network's stack
-#include "consilium_bridge.h"    // nn_router_table, cn_sig (the pair at the root)
 
 // Get least valuable attacker
 static inline int get_lva(U64 bb[12], U64 occ[3], int square, int side, int* from_sq) {
@@ -79,109 +77,31 @@ static inline int get_lva(U64 bb[12], U64 occ[3], int square, int side, int* fro
 // Release (06/10/2026): constants (defaults of 01_params.inc; SeePinned checked with static_assert).
 constexpr bool g_see_fix = true;
 constexpr int  g_see_pinned = 1;
-static constexpr const int* g_see_val = see_piece_values;   // SeeVal* (agent SEE, 21/10/2026; static_assert there)
 #else
 extern bool g_see_fix;
 extern int  g_see_pinned;      // SeePinned (copy of the search parameter, 01_params.inc)
 #endif
 
-// PIECE VALUES (28/10/2026, author: "one value per piece per expert, replacing the inherited values everywhere").
-// One definition for the whole engine: value(piece) = SeeVal<type> + C2Val<type><expert>, every type with an offset
-// per expert, pawns included (kings: 20000 in the exchange evaluation, 0 as material). Consilium Plebis routes each
-// perspective to an expert by the OPPONENT's non-pawn material (e0 at most a minor, e1 a lone rook, e2 two minors or
-// rook + minor, e3 a lone queen, e4 10-13, e5 14-18, e6 19-25, e7 26-31 points), so a piece is valued by the expert
-// that reads its OWNER's material: White's pieces take the Black perspective's expert, Black's the White one's.
-// The exchange evaluation, the capture and quiescence futility, the capture order, the threat terms of the quiet
-// order, the material thresholds and the stat score of a capture all read this table (piece_values_mat for the
-// search, see_values here); unit_value of the search is gone. With every offset at 0 the values are the old table
-// 208/781/825/1276/2538 and the tree is the old one. The offsets come from the network: match_moe/piece_values.
-// The tables (SEE values, material values, offsets; 16 piece codes each) live in the thread and are rebuilt only when
-// the expert pair changes: the pair is one byte on the network's stack (dp.phase, written by the make), so the check
-// per call is one load and one compare; at the root of a search (one state) the pair is read from the board.
-// copy_board_to_thread marks the tables stale (c2_see_pair = -1) at each search start, which also catches a setoption.
-// Least valuable attacker: the swap list keeps taking the attackers by kind (pawn, knight, bishop, rook, queen) even
-// where the offsets would reorder two kinds; the values only change the balance of the exchange.
+// PIECE VALUES: one table for the whole engine (see.h; kings 20000 in the exchange evaluation, 0 as material). The
+// exchange evaluation, the capture and quiescence futility, the capture order, the threat terms of the quiet order,
+// the material thresholds and the stat score of a capture all read it (piece_values_mat for the search, see_values
+// here). The release reads the constant tables (speed, 28/10/2026: no table of the thread and no check per call).
+// History: from 28/10 to 14/12/2026 each value had an offset per network expert, the expert that reads the owner's
+// material, kept in tables of the thread and rebuilt when the expert pair changed; removed on 14/12/2026 (see.h).
 #ifdef TRIUMV_RELEASE
-static constexpr const int (&g_c2_val_off)[5][8] = see_val_offsets;   // C2ValP..C2ValQ (static_assert in 01_params.inc)
-#else
-extern int g_c2_val_off[5][8];                     // copies of C2Val*, synced at setoption
-#endif
-
-// Expert pair of the thread's position, White | Black << 4 (the same byte as c2_experts_td, 06_nndirty.inc).
-static inline int c2_pair_now(const ThreadData& td) {
-    const NnStack& S = *td.nnstack;
-    if (S.size >= 2)
-        return S.st[S.size - 1].dp.phase;
-    int sig[2];
-    for (int c = 0; c < 2; c++)
-        sig[c] = cn_sig(count_bits(td.bitboards[N + 6 * c]), count_bits(td.bitboards[B + 6 * c]),
-                        count_bits(td.bitboards[R + 6 * c]), count_bits(td.bitboards[Q + 6 * c]));
-    const unsigned char* rt = nn_router_table();
-    return rt[sig[0] * 54 + sig[1]] | rt[sig[1] * 54 + sig[0]] << 4;
-}
-
-static void c2_see_rebuild(const ThreadData& td, int pair) {
-    const int e_of_owner[2] = {(pair >> 4) & 7, pair & 7};   // White's pieces: Black's expert; Black's: White's
-    for (int c = 0; c < 2; c++)
-        for (int t = 0; t < 6; t++) {
-            const int off = t <= Q ? g_c2_val_off[t][e_of_owner[c]] : 0;
-            td.c2_see_off[6 * c + t] = off;
-            td.c2_see_val[6 * c + t] = g_see_val[6 * c + t] + off;
-            td.mat_val[6 * c + t] = t == K ? 0 : g_see_val[6 * c + t] + off;
-        }
-    for (int i = 12; i < 16; i++)
-        td.c2_see_off[i] = td.c2_see_val[i] = td.mat_val[i] = 0;
-    td.c2_see_pair = pair;
-}
-
-static inline void c2_see_sync(const ThreadData& td) {
-    const int pair = c2_pair_now(td);
-    if (pair != td.c2_see_pair)
-        c2_see_rebuild(td, pair);
-}
-
-// Constant tables of the release (speed, 28/10/2026, same values): when every per-expert offset of the release is 0
-// (the pre-release of 28/10 has them unbaked), the thread's tables would always hold the base values, so the release
-// reads these two constant tables and skips the expert-pair check of every call and the rebuild of three tables at
-// every change of expert. xperf on the Xeon (deterministic PGO, avx512, 3 rounds): -0.86% cycles per node in the
-// middlegame, -0.53% in endgames. A release with offsets baked to non-zero values takes the thread's tables again by
-// itself; the development builds always do (their offsets are options).
-#ifdef TRIUMV_RELEASE
-static constexpr bool see_offsets_all_zero() {
-    for (int t = 0; t < 5; t++)
-        for (int e = 0; e < 8; e++)
-            if (see_val_offsets[t][e]) return false;
-    return true;
-}
-static constexpr bool g_const_values = see_offsets_all_zero();
-alignas(64) static constexpr int k_see_val16[16] = {see_piece_values[0], see_piece_values[1], see_piece_values[2],
-    see_piece_values[3], see_piece_values[4], see_piece_values[5], see_piece_values[6], see_piece_values[7],
-    see_piece_values[8], see_piece_values[9], see_piece_values[10], see_piece_values[11], 0, 0, 0, 0};
 alignas(64) static constexpr int k_mat_val16[16] = {see_piece_values[0], see_piece_values[1], see_piece_values[2],
     see_piece_values[3], see_piece_values[4], 0, see_piece_values[6], see_piece_values[7], see_piece_values[8],
     see_piece_values[9], see_piece_values[10], 0, 0, 0, 0, 0};
+const int* piece_values_mat(const ThreadData&) { return k_mat_val16; }
+static inline const int* see_values(const ThreadData&) { return see_val16_const; }
 #else
-static constexpr bool g_const_values = false;
-static constexpr const int* k_see_val16 = nullptr;
-static constexpr const int* k_mat_val16 = nullptr;
+const int* piece_values_mat(const ThreadData&) { return g_mat_val16; }
+static inline const int* see_values(const ThreadData&) { return g_see_val16; }
 #endif
-
-const int* piece_values_mat(const ThreadData& td) {
-    if constexpr (g_const_values) return k_mat_val16;
-    c2_see_sync(td);
-    return td.mat_val;
-}
-
-// Values the exchange evaluation reads (kings 20000).
-static inline const int* see_values(const ThreadData& td) {
-    if constexpr (g_const_values) return k_see_val16;
-    c2_see_sync(td);
-    return td.c2_see_val;
-}
 
 // SEE implementation
 int td_see(ThreadData& td, int move) {
-    const int* const val = see_values(td);   // piece values (the per-expert table of the thread)
+    const int* const val = see_values(td);   // piece values by piece code
     int from = get_move_source(move);
     int to = get_move_target(move);
     int piece = get_move_piece(move);
@@ -226,7 +146,7 @@ int td_see(ThreadData& td, int move) {
     int current_side = td.side;
 
     // Initial gain (0 for quiet moves: no piece collected by the move itself)
-    gain[0] = (captured != -1) ? val[captured] + pawn_struct_adj(td, captured_sq, captured) : 0;
+    gain[0] = (captured != -1) ? val[captured] : 0;
 
     // Remove attacker from source
     pop_bit(bb[piece], from);
@@ -317,8 +237,7 @@ static int see_ge_impl(ThreadData& td, int move, int threshold) {
     const int from = get_move_source(move);
     const int to   = get_move_target(move);
     int piece      = get_move_piece(move);
-    // Piece values by piece code (the per-expert table of the thread, 28/10/2026),
-    // where the two colours can differ (a kind index t is turned into a code with the side's base below).
+    // Piece values by piece code (a kind index t is turned into a code with the side's base below).
     const int* const val = see_values(td);
 
     // Victim on `to`: for a pseudo-legal move `to` is empty (-1) or holds an enemy piece.
@@ -337,8 +256,7 @@ static int see_ge_impl(ThreadData& td, int move, int threshold) {
 
     int gain[40];
     int d = 0;
-    // The first victim with its pawn-structure correction (see.h; 0 unless a PawnAdj lever is set).
-    gain[0] = ((captured != -1) ? val[captured] + pawn_struct_adj(td, get_move_enpassant(move) ? (td.side == white ? to + 8 : to - 8) : to, captured) : 0) + promo_gain;
+    gain[0] = ((captured != -1) ? val[captured] : 0) + promo_gain;
     int standing = val[piece];   // value of the piece now on `to`, the next victim
 
     // Bounds of the resolved list, known before any attacker is looked up (20/10/2026, speed, same answers): the
@@ -389,9 +307,7 @@ static int see_ge_impl(ThreadData& td, int move, int threshold) {
         }
         gain[d + 1] = standing - gain[d];
         d++;
-        // The two colours have different values (each side's pieces are valued by its own expert, 28/10/2026). The
-        // release used val[t] (White's values for both sides) until 28/10: harmless with one shared table, a different
-        // tree with the per-expert offsets (bench 365341 instead of 366783).
+        // Each side's own values (the per-expert values of 28/10 to 14/12/2026 could differ by colour).
         standing = val[base + t];
         const U64 bb = mine & td.bitboards[base + t];
         occupied ^= bb & (0 - bb);
@@ -408,6 +324,7 @@ static int see_ge_impl(ThreadData& td, int move, int threshold) {
 
 // (27/10/2026) The previous index form see_ge_prev and its call-by-call check (-DTRIUMV_VERIFY_SEE2) were removed:
 // the swap list above has been the only form since 20/10 (copy in _backup/Triumviratus_8.1_pre_testo_nostro_2026-10-27).
-int td_see_ge(ThreadData& td, int move, int threshold) {
+// The whole test, for the exchanges the inline bounds of td_see_ge (see.h) leave undecided (25/11/2026).
+int td_see_ge_walk(ThreadData& td, int move, int threshold) {
     return see_ge_impl(td, move, threshold);
 }

@@ -156,21 +156,13 @@ void launch_search(int depth) {
   g_limits.depth = depth;
 
   // Root position covered by the tablebases (DTZ): the perfect move is played at once.
-  // TbDrawSearch (28/10/2026, ours, OFF; evaluation-ideas agent, STATO §0.2 T8): when the root is a tablebase draw and
-  // more than one move keeps it, the normal search runs among those moves only (as "go searchmoves") with the in-search
-  // tablebase probe off for that search, so the network can choose the draw that leaves the opponent most chances to
-  // go wrong, instead of the DTZ move (every draw has DTZ 0). 0: the DTZ move at once, as before.
-  g_tb_root_draw_search = false;
-  if (!g_limits.infinite && !g_limits.ponder) {
-    int tb_move = 0, tb_score = 0, keep[256], n_keep = 0;
-    const bool want_keep = TbDrawSearch && !g_searchmoves_count;
-    const bool probed = syzygy_probe_root(tb_move, tb_score, want_keep ? keep : nullptr, want_keep ? &n_keep : nullptr);
-    if (probed && want_keep && tb_score == 0 && n_keep > 1) {
-      for (int i = 0; i < n_keep; i++)
-        g_searchmoves[i] = keep[i];
-      g_searchmoves_count = n_keep;
-      g_tb_root_draw_search = true;
-    } else if (probed) {
+  // (audit 26/11/2026) No instant move when the GUI restricts or widens the root (searchmoves, MultiPV > 1: the DTZ
+  // move ignored the list and printed one line) or when SyzygyProbeLimit is below the root piece count (the limit
+  // held only inside the search). Games with the default options take the same path as before.
+  if (!g_limits.infinite && !g_limits.ponder && !g_searchmoves_count && g_multipv == 1
+      && count_bits(occupancies[both]) <= g_syzygy_probe_limit) {
+    int tb_move = 0, tb_score = 0;
+    if (syzygy_probe_root(tb_move, tb_score)) {
       new_search();
       std::lock_guard<std::mutex> lock(output_mutex);
       char sc[32];   // the internal tablebase value through print_score (it was printed raw: cp 29872)
@@ -243,6 +235,8 @@ static void reset_root_lines(ThreadData &td, const int *list, int n) {
     rl.lower = rl.upper = rl.prev_exact = false;
     rl.sel_depth = 0;
     rl.effort = 0;
+    rl.rb_depth = rl.rb_visits = 0;
+    rl.rb_score = -infinity;
   }
 }
 
@@ -276,11 +270,11 @@ static void thread_main(int id) {
 }
 
 // Choice of the thread that gives the bestmove (block 5 of 8.1). Each thread gives its own move a share:
-//   (score - lowest score among the threads + SmpVoteBase) x SmpVoteScore / 1024 + SmpVoteDepth x completed depth.
+//   (score - lowest score among the threads + SmpVoteBase) x SmpVoteScore / 1024.
 // The support of a move is the sum of the shares of the threads that chose it, computed once per move. A decided and
 // complete result (mate or tablebase score, without a bound) wins; equal support goes to the longer line.
-// Origin: a weighted vote among threads is a common lazy-SMP idea. Ours: the additive depth term and the parameters.
-// Defaults (14, 1024, 0) give the old choice. Code map: docs/conceptual_maps/BLOCK_5_CODE_MAP.md.
+// Origin: a weighted vote among threads is a common lazy-SMP idea. Ours: the parameters.
+// Defaults (14, 1024) give the old choice. Code map: docs/conceptual_maps/BLOCK_5_CODE_MAP.md.
 static ThreadData *pick_thread() {
   ThreadData *best = &thread_data[0];
   if (num_threads == 1)
@@ -296,9 +290,7 @@ static ThreadData *pick_thread() {
   std::vector<long long> share(nt), support(nt, 0);
   for (int i = 0; i < nt; i++) {
     const ThreadData &t = thread_data[i];
-    share[i] = voter(i) ? (long long)(t.root[0].score - floor_score + SmpVoteBase) * SmpVoteScore / 1024 +
-                              (long long)SmpVoteDepth * t.completed_depth
-                        : 0;
+    share[i] = voter(i) ? (long long)(t.root[0].score - floor_score + SmpVoteBase) * SmpVoteScore / 1024 : 0;
   }
   for (int i = 0; i < nt; i++)
     for (int j = 0; j < nt; j++)
@@ -307,13 +299,19 @@ static ThreadData *pick_thread() {
   // Order of preference between the line of thread i and that of the current choice (rewritten 27/10/2026 as one
   // comparison, same choices): a complete decided result beats everything, and between two of them the larger one
   // (the shorter mate); a lost score never replaces anything; otherwise more support wins, then the longer line.
+  // (audit 26/11/2026) The rule now does what it says: only a decided WIN beats everything (an exact loss beat every
+  // undecided line), wins compare by score (the shorter mate), and a held decided loss gives way to any higher score
+  // (the comparison by absolute value preferred the faster mate against us, and a loss to a win).
   auto decided = [](const RootLine &l) { return l.score != -infinity && val_decided(l.score) && !l.lower && !l.upper; };
+  auto won = [&](const RootLine &l) { return decided(l) && l.score > 0; };
   auto prefer = [&](int i, int cur) {
     const RootLine &cand = thread_data[i].root[0], &held = thread_data[cur].root[0];
-    if (decided(held))
-      return decided(cand) && std::abs(cand.score) > std::abs(held.score);
-    if (decided(cand))
+    if (won(held))
+      return won(cand) && cand.score > held.score;
+    if (won(cand))
       return true;
+    if (decided(held))
+      return cand.score > held.score;
     if (val_lost(cand.score))
       return false;
     if (support[i] != support[cur])
@@ -401,9 +399,8 @@ void search_position_mt(int depth) {
   const int n = collect_root_moves(thread_data[0], list);
   {
     extern int g_move_overhead_ms;
-    // TmFenPly (05/10/2026): game ply = move number of the FEN + moves played. At 0 only the moves played after the
-    // given position count: from an .epd book the game "started" at ply 0.
-    clock_plan(side, repetition_index + (TmFenPly ? g_fen_ply : 0), g_move_overhead_ms);
+    // Game ply = the moves played after the given position: from an .epd book the game "started" at ply 0.
+    clock_plan(side, repetition_index, g_move_overhead_ms);
   }
 
   if (n == 0) {
@@ -428,13 +425,16 @@ void search_position_mt(int depth) {
     td.sel_depth = 0;
     reset_root_lines(td, list, n);
   }
-
   while ((int)g_helper_workers.size() < num_threads - 1)
     g_helper_workers.push_back(new SearchWorker());
   for (int i = 1; i < num_threads; i++)
     g_helper_workers[i - 1]->run([i] { thread_main(i); });
+  // (audit 26/11/2026) With one thread the main thread reads the copy of the load: after a NumaSpread search with
+  // several threads it kept the node copy of the network in use then, also after EvalFile or PassedScale.
   if (num_threads > 1)
     numa_bind_thread(0);
+  else
+    nn_bind_node_net(-1);
   deepen(thread_data[0]);
 
   // "go infinite" and ponder: the bestmove waits for stop or ponderhit.
@@ -445,9 +445,14 @@ void search_position_mt(int depth) {
 
   ThreadData *bt = g_limits.depth ? &thread_data[0] : pick_thread();
   RootLine &line = bt->root[0];
-  g_clock.prev_best = line.score;
-  g_clock.prev_avg = line.avg_score;
-  g_clock.have_prev = true;
+  // Audit 25/11/2026: a search stopped before its first iteration (a ponder search stopped at once) leaves the
+  // -infinity sentinel as the root score; kept as the previous score it clamped the next move's trend factor to its
+  // floor (about a third less time). The previous move's values then stay as they were.
+  if (line.score != -infinity) {
+    g_clock.prev_best = line.score;
+    g_clock.prev_avg = line.avg_score;
+    g_clock.have_prev = true;
+  }
   if (bt != &thread_data[0])
     report_lines(*bt, std::max(1, bt->completed_depth));
 

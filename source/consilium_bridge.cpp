@@ -107,7 +107,8 @@ class NnBoard {
 }  // namespace cnb
 
     // Default network file (28/10/2026, author: "nn-consilium-plebis"; nn-consilium2.nnue before).
-    #define CN_DEFAULT_NET_FILE "nn-consilium-plebis.nnue"
+    // TRANN5 lab (07/11/2026): the Lex Hortensia test file of tools/make_t5.py (untrained, speed work only).
+    #define CN_DEFAULT_NET_FILE "nn-lex-hortensia.nnue"
 
 // GCC and clang builds from the Makefile (Linux, Android, MinGW): the default network is embedded with incbin when it
 // sits at the build root (the Makefile sets NNUE_EMBEDDING_OFF otherwise). incbin.h is Dale Weiler's public-domain
@@ -152,9 +153,11 @@ static int load_net_impl(const char* path) {
 #if defined(TRIUMV_SHARED_NET) && defined(__linux__)
     // Linux (01/11/2026): the shared weights of this file, when another process already made them, are mapped
     // without loading the file (shared_net.h, attach_by_file): no private copy at the start of each engine.
+    // (audit 26/11/2026) The alias carries cn::layout_id() (it carried only PassedScale): an avx2 and an avx512
+    // build, or two commits with another row order, reading the same file no longer map each other's layout.
     {
         std::string st;
-        const void* sh = TriumvShm::attach_by_file(path, std::uint64_t(cn::passed_scale()), sizeof(cn::Net), st);
+        const void* sh = TriumvShm::attach_by_file(path, cn::layout_id(), sizeof(cn::Net), st);
         if (sh) {
             cn::adopt(*static_cast<const cn::Net*>(sh));   // the router copy and the pawn-king signals, as a load sets them
             cn::Net* old = g_cn;
@@ -181,13 +184,24 @@ static int load_net_impl(const char* path) {
     bool        ok;
     {
         std::ifstream f(path, std::ios::binary);
-        if (f.good())
+        std::string p(path);
+        const size_t sl = p.find_last_of("/\\");
+        const std::string base = sl == std::string::npos ? p : p.substr(sl + 1);
+        if (f.good()) {
             ok = cn::load_file(path, net, &err);
-        else {
+#if defined(TRIUMV_EMBED_RESOURCE) || defined(TRIUMV_EMBED_INCBIN)
+            // (audit 26/11/2026) A file under the default name that does not load (truncated, stale, another format)
+            // stopped the engine at startup ("no embedded net in this build"): the embedded copy is used instead,
+            // with a warning.
+            if (!ok && base == CN_DEFAULT_NET_FILE && gEmbeddedNNUEData) {
+                std::printf("info string WARNING: %s is not a valid network (%s): using the embedded network\n", path,
+                            err.c_str());
+                std::fflush(stdout);
+                ok = cn::load_memory(gEmbeddedNNUEData, gEmbeddedNNUESize, net, &err);
+            }
+#endif
+        } else {
             // No file: the embedded network, but only under the default name.
-            std::string p(path);
-            const size_t sl = p.find_last_of("/\\");
-            const std::string base = sl == std::string::npos ? p : p.substr(sl + 1);
 #if defined(TRIUMV_EMBED_RESOURCE) || defined(TRIUMV_EMBED_INCBIN)
             ok = base == CN_DEFAULT_NET_FILE && gEmbeddedNNUEData
               && cn::load_memory(gEmbeddedNNUEData, gEmbeddedNNUESize, net, &err);
@@ -216,7 +230,7 @@ static int load_net_impl(const char* path) {
         std::string st;
 #ifdef __linux__   // with the file alias for the next processes (attach_by_file above)
         const void* sh = TriumvShm::attach(g_cn, sizeof(cn::Net), g_cn->contentHash ^ std::uint64_t(sizeof(cn::Net)), st,
-                                           path, std::uint64_t(cn::passed_scale()));
+                                           path, cn::layout_id());
 #else
         const void* sh = TriumvShm::attach(g_cn, sizeof(cn::Net), g_cn->contentHash ^ std::uint64_t(sizeof(cn::Net)), st);
 #endif
@@ -265,6 +279,9 @@ static int load_net_impl(const char* path) {
 // Per-bucket EvalScale (percent). The eight output buckets of the network (by piece count) each get their own scale;
 // the UCI option EvalScale writes all eight, EvalScaleB0..B7 one each (BAKE MOE1, 30/09/2026).
 static int g_eval_scale_pct  = 60;
+// The 8.1 values, fitted with Consilium Plebis: the scale the margins of the search were tuned on. The per-bucket
+// values tried for the 9.0 network on 09/11/2026 ({62, 57, 64, 59, 61, 60, 61, 59}, from a least-squares slope of
+// the raw outputs, which follows the decided positions) were taken back on 11/11/2026.
 static int g_eval_scale_b[8] = {60, 54, 60, 57, 59, 58, 59, 58};
 
 // Terms of the last evaluation of one thread (kept in the thread's handle, not thread_local: the MinGW TLS emulation
@@ -541,9 +558,9 @@ int nn_finalize(int unadjusted, int rule50, int bucket) {
 // --- C2 signals (agent B) ---
 // Two evaluation terms that only Consilium Plebis allows (21/10/2026), both applied to the two network outputs before the
 // evaluation constants (nn_scale), in the incremental and in the from-scratch path alike (nnueverify compares them).
-// The values are the search parameters C2Conv* and C2EvalExp0..7 (search/01_params.inc), set by nn_set_c2_eval at the
+// The values are the search parameters C2Conv* and C2EvalExp0..5 (search/01_params.inc), set by nn_set_c2_eval at the
 // start of each search. All 0 = nothing is computed and the evaluation is unchanged. OFF by default; SPRT pending.
-//  - C2EvalExp0..7: a scale per expert of the side to move (learned routing). The old per-bucket scales (EvalScaleB)
+//  - C2EvalExp0..5: a scale per expert of the side to move (learned routing). The old per-bucket scales (EvalScaleB)
 //    follow the piece count and had no gradient in the END1 SPSA (01/10/2026); an expert of C2 is a region of the
 //    routing table, and a capture that switches it compares values of two different experts.
 //  - C2Conv*: endgame conversion, the author's idea. When the pawn-king subnetwork's opinion (what it adds to the
@@ -553,7 +570,7 @@ int nn_finalize(int unadjusted, int rule50, int bucket) {
 //    may know it already; the term is there to be measured.
 namespace {
 int  g_c2_conv[3] = {0, 0, 400};   // C2ConvW (/1024), C2ConvFrom, C2ConvCap (positional units)
-int  g_c2_exp[8]  = {0, 0, 0, 0, 0, 0, 0, 0};
+int  g_c2_exp[6]  = {0, 0, 0, 0, 0, 0};   // the six experts of Lex Hortensia
 bool g_c2_exp_on  = false;
 bool g_c2_on      = false;         // any of the terms on
 // nn_want_pk_effect: keep cn::pk_effect per evaluation for the search. Nothing calls it any more (03/11/2026): in the
@@ -622,7 +639,7 @@ C2Stats g_c2_stats;
 void nn_set_c2_eval(const int* conv, const int* exp_scale) {
     bool any = false;
     for (int i = 0; i < 3; i++) g_c2_conv[i] = conv[i];
-    for (int e = 0; e < 8; e++) any |= (g_c2_exp[e] = exp_scale[e]) != 0;
+    for (int e = 0; e < 6; e++) any |= (g_c2_exp[e] = exp_scale[e]) != 0;
     g_c2_exp_on = any;
     g_c2_on     = any || g_c2_conv[0] != 0;
 }
@@ -715,11 +732,22 @@ void nn_pk_cache_clear(void* handle) {
         static_cast<CnPos*>(handle)->h->pkNet = 0;
 }
 
-// --- C2 signals (agent B) ---
-long long nn_pk_signature(void* handle, const unsigned long long* bb, int side_white, int bits, int compute) {
-    const cn::Board b{reinterpret_cast<const std::uint64_t*>(bb), nullptr, nullptr, side_white ? 0 : 1};
-    return cn::pk_signature(NET_REF, *static_cast<CnPos*>(handle)->h, b, bits, compute != 0);
+// Ordering levers OrdPsqt* (19/11/2026): the PSQT change of a quiet move, as psq_out of cn.cpp reads the table
+// (White's view, output bucket (pieces - 1) / 4, mover's sign, / 32).
+int nn_psqt_delta(int pc, int from, int to, int pieces, int stm) {
+    if (!g_cn_view || pc < 0 || pc > 11)
+        return 0;
+    const int bk = std::clamp((pieces - 1) / 4, 0, cn::NPSQT - 1);
+    const cn::Net& net = NET_REF;
+    const int v = net.pst[pc][to][bk] - net.pst[pc][from][bk];
+    return (stm ? -v : v) / 32;
 }
+const int* nn_pst_table() {
+    static_assert(sizeof(cn::Net::pst) == sizeof(std::int32_t) * 16 * 65 * cn::NPSQT, "pst layout");
+    return g_cn_view ? &NET_REF.pst[0][0][0] : nullptr;
+}
+
+// --- C2 signals (agent B) ---
 #ifdef TRIUMV_FROZEN
 void nn_want_pk_effect(int on) { (void)on; }
 #else
@@ -792,8 +820,8 @@ void nn_prefetch_move(const unsigned long long* bb, int phase, int pc, int from,
 }
 
 // NumaSpread (03/11/2026): the thread's handle (accumulators, king, pawn and pawn-king caches) moved to the memory of
-// `node`, the node the calling thread now runs on; the same contents, so the same values. The one pointer into the
-// handle (pkLast) is moved with it. Windows asks for memory of the node; Linux places a page on the node of the thread
+// `node`, the node the calling thread now runs on; the same contents, so the same values (the handle holds no pointer
+// into itself since PkStale was retired on 13/12/2026). Windows asks for memory of the node; Linux places a page on the node of the thread
 // that first writes it, so the calling thread (already bound to `node`) allocates and copies.
 void nn_pos_rehome(void* handle, int node) {
 #if defined(_WIN32) || defined(__linux__)
@@ -822,9 +850,6 @@ void nn_pos_rehome(void* handle, int node) {
     cn::Handle* old = p->h;
     cn::Handle* h   = static_cast<cn::Handle*>(mem);
     std::memcpy(static_cast<void*>(h), old, sz);
-    if (h->pkLast)
-        h->pkLast = reinterpret_cast<const std::int32_t*>(reinterpret_cast<const char*>(h->pkLast)
-                                                          - reinterpret_cast<const char*>(old) + reinterpret_cast<const char*>(h));
     p->h = h;
     large_pages_free(old);
 #else
@@ -837,8 +862,10 @@ void nn_pos_rehome(void* handle, int node) {
 void nn_bind_node_net(int node) {
 #if defined(TRIUMV_SHARED_NET) && (defined(_WIN32) || defined(__linux__))
     static const cn::Net* per_node[64];
+    static bool           per_extra[64];
     static int            per_gen[64];
     static std::mutex     mx;
+    extern std::mutex     output_mutex;
     if (!g_cn_view || node < 0 || node >= 64) {
         t_net = nullptr;
         return;
@@ -849,8 +876,16 @@ void nn_bind_node_net(int node) {
         std::string st;
         const void* sh = TriumvShm::attach_extra(g_cn_view, sizeof(cn::Net),
                                                  g_cn_view->contentHash ^ std::uint64_t(sizeof(cn::Net)), st);
-        per_node[node] = sh ? static_cast<const cn::Net*>(sh) : g_cn_view;
-        per_gen[node]  = gen;
+        // (audit 26/11/2026) The copy of the previous network on this node is released once the new one is open: the
+        // threads of this node read it only inside a search, and each rebinds here before its first evaluation.
+        // Only an extra view is released (an address taken from the old load copy may now belong to a new view).
+        if (per_extra[node])
+            TriumvShm::release_extra(per_node[node]);
+        per_node[node]  = sh ? static_cast<const cn::Net*>(sh) : g_cn_view;
+        per_extra[node] = sh != nullptr;
+        per_gen[node]   = gen;
+        // (audit 26/11/2026) Under the output lock: the search threads print their info lines at the same time.
+        std::lock_guard<std::mutex> out(output_mutex);
         std::printf("info string NUMA node %d network: %s\n", node, st.c_str());
         std::fflush(stdout);
     }
@@ -860,12 +895,9 @@ void nn_bind_node_net(int node) {
 #endif
 }
 
-void nn_set_pk_stale(void* handle, int on) { static_cast<CnPos*>(handle)->h->pkStale = on; }
 
-thread_local int nn_last_disagree = -1;
-
-int nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
-                int side_white, int rule50) {
+NN_EVAL_CC int nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
+                           int side_white, int rule50, int* last_disagree) {   // System V: see the header
     CnPos*        p = static_cast<CnPos*>(handle);
     const NnBoard board(bb, occ, mailbox, side_white ? WHITE : BLACK);
     const int*    opt = g_opt_per_thread ? p->opt : nullptr;
@@ -894,7 +926,7 @@ int nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long 
                    std::uint32_t(cn::pk_signature(NET_REF, *p->h, board.view(), 32, true)));
 #endif
     const int inc = nn_scale(board, ps, po, rule50, nullptr, opt);
-    nn_last_disagree  = std::abs(int(o.psqt) - int(o.positional));
+    *last_disagree    = std::abs(int(o.psqt) - int(o.positional));
 
     if (g_verify) {
         // Same position from scratch: final values and both accumulators must be identical.

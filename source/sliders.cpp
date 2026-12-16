@@ -12,6 +12,7 @@ Lines        g_lines[64];
 LinesHQ      g_linesHQ[64];
 #if defined(SLIDERS_HAVE_HQ)
 LinesBishop  g_linesB[64];
+LinesCompact g_linesC[64];
 #endif
 std::uint8_t g_rank8[8][64];
 
@@ -48,6 +49,11 @@ void init() {
         B.twoSRev[0] = B.twoSRev[1] = 2ULL << (sq ^ 56);
         B.file = line[1];
         B.pad  = 0;
+        LinesCompact& C = g_linesC[sq];   // pair_hqc (the AVX2 default): the lines and the bit itself
+        C.line[0] = line[0];
+        C.line[1] = line[2];
+        C.file    = line[1];
+        C.bit     = 1ULL << sq;
 #endif
     }
     // Rank table: a slider on file f, the six inner squares of its rank given by occ6 (files b..g), the outer two

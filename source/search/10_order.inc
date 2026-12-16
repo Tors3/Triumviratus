@@ -251,11 +251,11 @@ static void init_cycle_tables() {
 // min(fifty, plies since the null move) plies), on our flat history: repetition_table[repetition_index] is the
 // position one ply ago, [repetition_index - d] the one d + 1 plies ago. Entries pushed by null moves are inert: their
 // key difference is side and en passant only, never two piece keys.
-static bool td_upcoming_repetition(ThreadData &td) {
+// (25/11/2026, speed, same logic) Called at most nodes of the search and of the quiescence (whenever alpha is below
+// the draw), and most calls end on the window test: that test is inline (td_upcoming_repetition, below) and only a
+// window of three plies or more pays the call, as in drawn_here (12_quiesce.inc).
+__attribute__((noinline)) static bool td_upcoming_repetition_slow(ThreadData &td, int window) {
   PROF_GUARD(prof_rep);
-  const int window = std::min(std::min(td.fifty, td.plies_from_null), td.repetition_index);
-  if (window < 3)
-    return false;
   const U64 now = td.hash_key;
   const U64 *hist = td.repetition_table + td.repetition_index;   // hist[-d]: d + 1 plies ago
   // Key change made by the opponent's moves inside the window; a cycle closable by one move of ours needs their
@@ -264,7 +264,7 @@ static bool td_upcoming_repetition(ThreadData &td) {
   for (int back = 3; back <= window; back += 2) {
     const U64 older = hist[-(back - 1)];
     theirs ^= hist[-(back - 2)] ^ older ^ side_key;
-    if (theirs)
+    if (theirs && RepCycleOther)   // RepCycleOther 0 (re-exposed 29/11/2026 for its reconfirmation): no filter
       continue;
     const int mv = rev_move_of(now ^ older);
     if (mv < 0)
@@ -285,17 +285,22 @@ static bool td_upcoming_repetition(ThreadData &td) {
   }
   return false;
 }
+static inline bool td_upcoming_repetition(ThreadData &td) {
+  const int window = td.rev_window;   // min(fifty, plies since the null move, history), kept by make (threads.h)
+  if (window < 3)
+    return false;
+  return td_upcoming_repetition_slow(td, window);
+}
 
 // Draw by repetition. The current position is repeated if it appears again in the reversible window
-// (min(fifty, plies since the null move)); it counts as a draw if the previous occurrence is inside the searched tree, or if
+// (rev_window, threads.h); it counts as a draw if the previous occurrence is inside the searched tree, or if
 // it was itself already a repetition (three times in the game history).
 static bool repeated_draw(const ThreadData &td) {
-  int end = td.fifty < td.plies_from_null ? td.fifty : td.plies_from_null;
-  if (end > td.repetition_index)
-    end = td.repetition_index;
+  const int end = td.rev_window;
   for (int i = 4; i <= end; i += 2) {
     if (td.repetition_table[td.repetition_index - (i - 1)] != td.hash_key)
       continue;
+    // The previous occurrence must be after the root (i < ply), otherwise a third occurrence is needed.
     if (i < td.ply)
       return true;
     for (int j = i + 4; j <= end; j += 2)

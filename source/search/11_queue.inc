@@ -4,7 +4,10 @@
 // SeePinned (05/10/2026): pinned pieces and pinners of both colours, once per position, for the SEE (see.cpp). For each
 // king, the enemy sliders on its lines on an empty board are the snipers; a sniper with exactly one piece in between,
 // and that piece ours, pins it.
-static void see_pins_update(ThreadData &td) {
+// (25/11/2026, speed, same values) Out of line: it runs at most once per position, while see_holds below runs ~0.9 times
+// per node. Inlined into see_holds, its loop made see_holds too large to be inlined in turn (499 bytes out of line,
+// with a full prologue at every exchange test of the queue and of the gates).
+__attribute__((noinline)) static void see_pins_update(ThreadData &td) {
   for (int c = white; c <= black; c++) {
     const int off = c == white ? 0 : 6, eoff = 6 - off;
     const int ksq = get_ls1b_index(td.bitboards[K + off]);
@@ -29,7 +32,10 @@ static void see_pins_update(ThreadData &td) {
 
 // SEE with the convention of the search: castling and en passant count 0. Promotions go to the SEE, which adds the
 // promotion gain (17/10/2026, review by Bastiii; before, they counted 0 too).
-static inline bool see_holds(ThreadData &td, int m, int threshold) {
+// always_inline (25/11/2026, speed, same answers): with its rare parts out of line (see_pins_update above, the exchange
+// walk in see.cpp) it is a few tests and the two bounds of the threshold SEE, yet the callers' budget left it out of line
+// (209 bytes, three saved registers), ~0.9 calls per node.
+__attribute__((always_inline)) static inline bool see_holds(ThreadData &td, int m, int threshold) {
   if (get_move_castling(m) || get_move_enpassant(m))
     return 0 >= threshold;
   PROF_GUARD(prof_see);
@@ -80,40 +86,33 @@ struct MoveQueue {
   int           n_tact, n_all;   // tactical moves in [0, n_tact), quiet moves in [n_tact, n_all)
   int           cur;
   int           n_lose, cur_lose;
-  ScoredMove    list[256];
-  unsigned char losers[256];
+  // (25/11/2026, speed, same values) The scalars first and the two lists last: queue_start writes and queue_next reads
+  // the scalars at every node and move, and before, behind the 2.3 KB of the lists, they sat four lines away from the
+  // head of the structure. Only the order of the fields changes.
   // The opponent's attacks in the node's position, computed by score_quiets (06/10/2026, SEE of quiet moves):
   // opp_att = every square it attacks, opp_slider = those seen by its sliders. Valid when opp_ready.
   bool          opp_ready;
-  U64           opp_att, opp_slider;
-  // ThreatHist: threatened squares per type of our piece (09_history.inc), written by score_quiets from the same maps
-  // as the ordering; valid when menace_ready.
-  bool          menace_ready;
-  U64           menace[6];
+  // Futility by move class (FutThr*): thr_lesser below, and whether one of our pieces stands on such a square; valid
+  // when thr_ready.
+  bool          thr_ready, thr_hang;
   // (08/10/2026) Boundary between good and bad quiet moves, known after sorting (quiet_split >= 0), or -1 (the list
   // is walked comparing each score).
   int           quiet_split;
-  LegalNode     lgen;            // legal generator: pins, checks and masks of the node, shared by the stages
-  // LmrRank (block 2 of 8.1, 16/10/2026): rank_ok = the last move handed out is a quiet move of the sorted list, with
-  // ordering score last_score; quiet_top = the highest score among the node's quiet moves (fill_quiets).
-  bool          rank_ok;
-  int           last_score, quiet_top;
   // Expert of the node and group thresholds: written by fill_tactics / fill_evasions (ex, good_capt) and fill_quiets
   // (good_quiet), read by queue_next.
   int           ex, good_capt, good_quiet;
   int           c2_conv;         // C2 idea 3: the side to move is ahead (+1) or behind (-1), set by move_loop; else 0
+  U64           opp_att, opp_slider;
+  LegalNode     lgen;            // legal generator: pins, checks and masks of the node, shared by the stages
+  // Futility by move class (FutThr*, 01_params.inc): the squares where our piece of each type is attacked by a lesser
+  // enemy piece. Written by score_quiets from the same maps as the ordering, only with a FutThr lever on.
+  U64           thr_lesser[6];
+  // list before losers, as before: the whole-vector stores of the ranking (rank_into_v) stay inside list's 256 slots,
+  // and the adjacency of the two lists is the old one.
+  ScoredMove    list[256];
+  unsigned char losers[256];
 };
 
-// ThreatHist: threat context of a quiet move, from the node's maps when they exist, otherwise from its two squares.
-static inline int quiet_ctx(const MoveQueue &q, int m) {
-  if (!ThreatHist || get_move_promoted(m))
-    return 0;
-  if (q.menace_ready) {
-    const U64 mm = q.menace[kPieceKind[move_piece(m)]];
-    return (int)((mm >> move_from(m)) & 1) | (int)((mm >> move_to(m)) & 1) << 1;
-  }
-  return quiet_ctx_slow(*q.td, m);
-}
 
 // SEE of a quiet move decided without an exchange (06/10/2026, speed, identical tree). For a plain quiet move (empty
 // target, no promotion, castling or en passant) td_see_ge answers "no" for a threshold > 0 and, for a threshold <= 0,
@@ -155,8 +154,12 @@ static inline bool see_holds_q(ThreadData &td, const MoveQueue &q, int m, int th
 // 16 comparisons at a time -> mask -> popcount, no tail. The key is written in the first pass, in the current slot of
 // the high list, and counts only if the move enters it. Same keys, same positions; -0.70% cycles per node.
 // Returns how many moves went into the sorted part (score >= limit).
+// noinline (25/11/2026, speed, same order), here and on both rank_into_v below: with a PGO profile the compiler put the
+// rankings, with their key arrays (1.6 KB here, 3.2 KB in rank_into_v), in line in fill_tactics, fill_quiets and
+// fill_evasions, whose frames grew to 5.5-5.9 KB, over the 4 KB of the stack probe: every fill of a queue called
+// __chkstk (seen in the disassembly of a PGO build with symbols). Out of line, every frame stays below 4 KB.
 template <bool Wide>
-static int rank_into(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
+__attribute__((noinline)) static int rank_into(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
   PROF_GUARD(prof_mp);
   using Key = std::conditional_t<Wide, long long, int>;
   alignas(64) Key key[256 + 16];   // 16 extra slots for the INT_MIN padding of the vector path
@@ -249,7 +252,7 @@ static inline __m256i pack8_idx(unsigned mask) {
 // keys per comparison, as in rank_into. Xeon, avx2 variant (PGO, xperf), with the AVX2 compaction, hist_learn and TT
 // below: -2.2% cycles per node in the middlegame and in endgames.
 #define TRIUMV_HAVE_RANKV 1
-static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
+__attribute__((noinline)) static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
   PROF_GUARD(prof_mp);
   alignas(32) int key[256 + 8], hmv[256 + 8], hsc[256 + 8];
   unsigned char up[32];
@@ -296,7 +299,76 @@ static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int
 #endif
 #if defined(__AVX512F__)
 #define TRIUMV_HAVE_RANKV 1
-static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
+// (26/11/2026, speed, same output) Sorting network in register for the sorted part of up to 32 moves, in place of the
+// rank counting (one broadcast, nh / 16 comparisons and one scattered store per move, and a loop whose count changes
+// at every call). Bitonic network of 16 lanes: 10 steps of permute + min + max + blend, the masks choosing which lane
+// of each pair keeps the larger key. Two registers are sorted, the second reversed, and the 32 keys merged (one
+// step between the registers, then the last four steps in each). The keys are unique (place in the low byte), so any
+// correct sort gives the order of the counting. The low byte gives back the place of the move in hmv / hsc, which
+// are permuted with the keys, interleaved into ScoredMove pairs and stored under a mask: the moves below the limit,
+// already written from out + nh, stay untouched. Profile of 26/11 (Zen 4): the ranking 50 cycles per node.
+struct SortNet16 {
+  int            idx[10][16];
+  unsigned short mx[10];
+};
+static constexpr SortNet16 make_sortnet16() {
+  SortNet16 t{};
+  int s = 0;
+  for (int k = 2; k <= 16; k <<= 1)
+    for (int j = k >> 1; j > 0; j >>= 1, s++) {
+      unsigned m = 0;
+      for (int i = 0; i < 16; i++) {
+        t.idx[s][i] = i ^ j;
+        if (((i & j) == 0) == ((i & k) == 0))   // the lower lane of a pair keeps the larger key in descending blocks
+          m |= 1u << i;
+      }
+      t.mx[s] = (unsigned short)m;
+    }
+  return t;
+}
+alignas(64) static constexpr SortNet16 kSortNet16 = make_sortnet16();
+static inline __m512i sortnet_step(__m512i v, int s) {
+  const __m512i p = _mm512_permutexvar_epi32(_mm512_load_si512(kSortNet16.idx[s]), v);
+  return _mm512_mask_blend_epi32((__mmask16)kSortNet16.mx[s], _mm512_min_epi32(v, p), _mm512_max_epi32(v, p));
+}
+static inline __m512i sortnet_sort16(__m512i v) {   // descending
+  for (int s = 0; s < 10; s++)
+    v = sortnet_step(v, s);
+  return v;
+}
+static inline __m512i sortnet_merge16(__m512i v) {   // a bitonic register, descending (the last steps, k = 16)
+  for (int s = 6; s < 10; s++)
+    v = sortnet_step(v, s);
+  return v;
+}
+// Writes pairs [base, base + 16) of the sorted part from the sorted keys k, up to nh.
+static inline void rank_store16(ScoredMove *out, __m512i k, __m512i m0, __m512i m1, __m512i s0, __m512i s1, int base,
+                                int nh, __m512i ilo, __m512i ihi) {
+  const __m512i j  = _mm512_xor_si512(_mm512_and_si512(k, _mm512_set1_epi32(255)), _mm512_set1_epi32(255));
+  const __m512i mv = _mm512_permutex2var_epi32(m0, j, m1), sv = _mm512_permutex2var_epi32(s0, j, s1);
+  const int c0 = std::clamp(nh - base, 0, 8), c1 = std::clamp(nh - base - 8, 0, 8);
+  _mm512_mask_storeu_epi32(reinterpret_cast<void *>(out + base), (__mmask16)((1u << (2 * c0)) - 1),
+                           _mm512_permutex2var_epi32(mv, ilo, sv));
+  _mm512_mask_storeu_epi32(reinterpret_cast<void *>(out + base + 8), (__mmask16)((1u << (2 * c1)) - 1),
+                           _mm512_permutex2var_epi32(mv, ihi, sv));
+}
+static inline void rank_sort32(ScoredMove *out, const int *key, const int *hmv, const int *hsc, int nh, __m512i ilo,
+                               __m512i ihi) {
+  if (nh <= 0)
+    return;
+  const __m512i m0 = _mm512_load_si512(hmv), s0 = _mm512_load_si512(hsc);
+  if (nh <= 16) {
+    rank_store16(out, sortnet_sort16(_mm512_load_si512(key)), m0, m0, s0, s0, 0, nh, ilo, ihi);
+    return;
+  }
+  const __m512i m1 = _mm512_load_si512(hmv + 16), s1 = _mm512_load_si512(hsc + 16);
+  const __m512i rev = _mm512_setr_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+  const __m512i a = sortnet_sort16(_mm512_load_si512(key));
+  const __m512i b = _mm512_permutexvar_epi32(rev, sortnet_sort16(_mm512_load_si512(key + 16)));
+  rank_store16(out, sortnet_merge16(_mm512_max_epi32(a, b)), m0, m1, s0, s1, 0, nh, ilo, ihi);
+  rank_store16(out, sortnet_merge16(_mm512_min_epi32(a, b)), m0, m1, s0, s1, 16, nh, ilo, ihi);
+}
+__attribute__((noinline)) static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
   PROF_GUARD(prof_mp);
   alignas(64) int key[256 + 16], hmv[256 + 16], hsc[256 + 16];
   __mmask16 up[16];
@@ -317,12 +389,16 @@ static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int
     const __mmask16 k = n - 16 * g >= 16 ? (__mmask16)0xFFFF : (__mmask16)((1u << (n - 16 * g)) - 1);
     const __m512i s = _mm512_maskz_loadu_epi32(k, sc + 16 * g), m = _mm512_maskz_loadu_epi32(k, mv + 16 * g);
     const __mmask16 u = up[g], d = k & (__mmask16)~u;
-    const __m512i cl = _mm512_min_epi32(_mm512_max_epi32(s, _mm512_set1_epi32(-(1 << 22))), _mm512_set1_epi32((1 << 22) - 1));
+    // (26/11/2026) The key's low byte is 255 - the move's place in the packed list (h + lane), not in the generator's
+    // list: the packed list keeps generation order, so the ties break the same way, and the sorted key gives back the
+    // place of its move in hmv / hsc (rank_sort32 below).
+    const __m512i cs = _mm512_maskz_compress_epi32(u, s);
+    const __m512i cl = _mm512_min_epi32(_mm512_max_epi32(cs, _mm512_set1_epi32(-(1 << 22))), _mm512_set1_epi32((1 << 22) - 1));
     const __m512i ky = _mm512_or_si512(_mm512_slli_epi32(cl, 8),
-                                       _mm512_sub_epi32(_mm512_set1_epi32(255 - 16 * g), iota));
-    _mm512_storeu_si512(key + h, _mm512_maskz_compress_epi32(u, ky));
+                                       _mm512_sub_epi32(_mm512_set1_epi32(255 - h), iota));
+    _mm512_storeu_si512(key + h, ky);
     _mm512_storeu_si512(hmv + h, _mm512_maskz_compress_epi32(u, m));
-    _mm512_storeu_si512(hsc + h, _mm512_maskz_compress_epi32(u, s));
+    _mm512_storeu_si512(hsc + h, cs);
     h += count_bits(u);
     const __m512i lm = _mm512_maskz_compress_epi32(d, m), ls = _mm512_maskz_compress_epi32(d, s);
     _mm512_storeu_si512(reinterpret_cast<void *>(out + l), _mm512_permutex2var_epi32(lm, ilo, ls));
@@ -330,6 +406,10 @@ static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int
     l += count_bits(d);
   }
   _mm512_storeu_si512(key + nh, _mm512_set1_epi32(INT_MIN));   // padding up to the next group of 16
+  if (nh <= 32) {
+    rank_sort32(out, key, hmv, hsc, nh, ilo, ihi);
+    return nh;
+  }
   const int nchunk = (nh + 15) >> 4;
   for (int j = 0; j < nh; j++) {
     const __m512i x = _mm512_set1_epi32(key[j]);
@@ -342,11 +422,18 @@ static int rank_into_v(ScoredMove *out, const int *mv, const int *sc, int n, int
 }
 #endif
 
-// The ranking the fills call: the vector code on AVX-512 and AVX2 from 8 moves, rank_into otherwise (same output).
+// The ranking the fills call: the vector code on AVX-512 and AVX2 from RANKV_MIN moves, rank_into otherwise (same
+// output). (26/11/2026, measurement variant) AVX-512 from 2 moves: the sorting network has a fixed cost, while the
+// scalar counting of the short lists (the captures of a quiescence node) is n x n comparisons with data branches.
+#if defined(__AVX512F__)
+  #define RANKV_MIN 2
+#else
+  #define RANKV_MIN 8
+#endif
 static inline int rank_list(ScoredMove *out, const int *mv, const int *sc, int n, int limit) {
 #if defined(TRIUMV_HAVE_RANKV)
 #if defined(TRIUMV_VERIFY_RANK)   // check: the same list and size as rank_into
-  if (n >= 8) {
+  if (n >= RANKV_MIN) {
     ScoredMove chk[256];
     const int a = rank_into_v(out, mv, sc, n, limit), b = rank_into<false>(chk, mv, sc, n, limit);
     bool same = a == b;
@@ -360,7 +447,7 @@ static inline int rank_list(ScoredMove *out, const int *mv, const int *sc, int n
     return a;
   }
 #else
-  if (n >= 8)
+  if (n >= RANKV_MIN)
     return rank_into_v(out, mv, sc, n, limit);
 #endif
 #endif
@@ -381,11 +468,9 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
   q.n_tact = q.n_all = q.cur = 0;
   q.n_lose = q.cur_lose = 0;
   q.opp_ready = false;
-  q.menace_ready = false;
+  q.thr_ready = false;
   q.quiet_split = -1;
   q.lgen.ready = false;
-  q.rank_ok = false;
-  q.last_score = q.quiet_top = 0;
   q.ex = 3, q.good_capt = 1024, q.good_quiet = 0;
   q.c2_conv = 0;
   bool hash_ok = hash_move > 0 && td_is_pseudo_legal(td, hash_move);
@@ -399,13 +484,12 @@ static void queue_start(MoveQueue &q, ThreadData &td, NodeFrame *f, int hash_mov
 // /1024; the defaults 1024 and 7168 give the old sum history + 7 x value). The score also sets the exchange threshold
 // of a good capture in queue_next (-score x StGood / 19456).
 // PromoOrder and BishopPairCapt (08/10/2026, off = tree unchanged): queen promotions and captures of a bishop of the
-// enemy pair move up in the order. promo and bpair are PromoOrder and BishopPairCapt as the node uses them (scaled per
-// C2 expert with C2OrdReg, fill_tactics).
+// enemy pair move up in the order. promo and bpair are PromoOrder and BishopPairCapt (fill_tactics).
 static inline int score_tactic(const ThreadData &td, int m, int ex, int promo, int bpair) {
   const int vk = victim_kind(td, m);
-  const int vto = move_to(m);   // per-expert value of the victim (see.cpp) and its pawn-structure correction (see.h)
-  const int vval = piece_values_mat(td)[td.piece_on[vto] & 15] + pawn_struct_adj(td, vto, td.piece_on[vto]);
-  int s = (by_exp4(ex, HtCapt0, HtCapt1, HtCapt2, HtCapt3) * td.capt_hist[move_piece(m)][move_to(m)][vk] +
+  const int vto = move_to(m);   // per-expert value of the victim (see.cpp)
+  const int vval = piece_values_mat(td)[td.piece_on[vto] & 15];
+  int s = (by_exp4(ex, HtCapt0, HtCapt1, HtCapt2, HtCapt3) * td.capt_hist[move_piece(m)][vto][vk] +
            by_exp4(ex, HtVict0, HtVict1, HtVict2, HtVict3) * vval) / 1024;
   if (promo && promo_kind(m) == Q)
     s += promo;
@@ -433,53 +517,72 @@ static inline U64 knight_fill(U64 b) {
 // truncates toward zero as in the scalar code. Xeon (PGO, xperf, with the vector ranking above and the compaction of
 // fill_quiets): -2.4% cycles per node in the middlegame, -2.1% in endgames, -6% instructions, bench unchanged.
 // -DTRIUMV_VERIFY_VQ compares every score with the scalar loop.
+// (17/11/2026, speed, same scores) The seven history reads of each move are scalar loads; the indices come from the
+// vector code and the sums go back into it. Before, seven 16-lane gathers (vpgatherdd): on the Skylake-SP their line
+// took 66 cycles per node with 41 instructions, waiting on the loads. Together with the 32-bit saturating update on
+// AVX-512 (hist_learn, 09_history.inc), Xeon, PGO, xperf 8 rounds against two bases of the same source (A/A 0.14% /
+// 0.05%): -0.87% cycles per node in the middlegame, -0.58% in endgames, +1.7% instructions, bench unchanged.
+// Not measured on the Zen 4.
 #if defined(__AVX512F__)
-// 16 int16 entries tab[idx[j]], sign-extended, each read as the aligned dword that holds it: an aligned dword never
-// crosses a page, so no lane touches memory outside the page of its own entry.
-static inline __m512i gather16(__mmask16 k, const int16_t *tab, __m512i idx) {
-  const uintptr_t a = reinterpret_cast<uintptr_t>(tab);
-  const __m512i off = _mm512_add_epi32(_mm512_slli_epi32(idx, 1), _mm512_set1_epi32((int)(a & 3)));
-  const __m512i dw = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), k, _mm512_srli_epi32(off, 2),
-                                                 reinterpret_cast<const void *>(a & ~(uintptr_t)3), 4);
-  // entry in the low half (off & 2 = 0): left 16, then arithmetic right 16; in the high half: arithmetic right 16 only
-  const __m512i sh = _mm512_sub_epi32(_mm512_set1_epi32(16),
-                                      _mm512_slli_epi32(_mm512_and_si512(off, _mm512_set1_epi32(2)), 3));
-  return _mm512_srai_epi32(_mm512_sllv_epi32(dw, sh), 16);
-}
 // Tables and maps of the node for the vector score.
 struct QuietVecIn {
   const int16_t *qh, *pw, *h1, *h2, *h3, *h4, *h6;   // main (side to move), pawn row, continuation rows 1-4 and 6
   int w_main, w_pawn, w_near, w_far;                  // weights of the history sum, /1024
   int us_off, thr_esc, thr_ent;
   const U64 *lesser, *chk, *kn_to;                    // per piece type: lower-value attackers, check squares, knowledge
-  U64 shield;                                         // origins of the king-shield malus
+  U64 from_fl;                                        // flagged origins: king-shield malus, discovered check
   const int *mval;                                    // 16 piece codes
+  int w_agree;                                        // HmAgree of the node, /1024 (0 = no agreement term)
+  bool thr_fl;                                        // ThrSafe on: the lanes leaving a lesser-attacked square are flagged
 };
 // sc[] = history sum + threat term; flags[g] = lanes of group g that score_quiets finishes in scalar.
+// (26/11/2026, speed, same scores) avx512icl only: the history sum is added after the group loop, in scalar from the
+// move word. In the form kept for avx512 the indices go from the register to two arrays read back one by one, and the
+// 16 sums written one by one are read back at once by a 64-byte load, which cannot take its data from narrower stores.
+// xperf cycles per node vs 0aaaed0: Zen 4 icl middlegame -0.04%, endgame -1.43%; Xeon avx512 +0.26% / +0.09%.
+#if defined(USE_AVX512ICL)
+  #define QVS_HIST_AFTER 1
+#else
+  #define QVS_HIST_AFTER 0
+#endif
 static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc, int n, unsigned short *flags) {
+#if !QVS_HIST_AFTER
   const __m512i pk_tab = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3);   // kPromoKind
+#endif
   const __m512i LES = _mm512_maskz_loadu_epi64(0x3F, in.lesser), CHK = _mm512_maskz_loadu_epi64(0x3F, in.chk),
-                KN = _mm512_maskz_loadu_epi64(0x3F, in.kn_to), SH = _mm512_set1_epi64((long long)in.shield);
+                KN = _mm512_maskz_loadu_epi64(0x3F, in.kn_to), SH = _mm512_set1_epi64((long long)in.from_fl);
   const __m512i MV = _mm512_loadu_si512(in.mval);
   const __m512i one = _mm512_set1_epi64(1), m63 = _mm512_set1_epi32(63);
   for (int i = 0, g = 0; i < n; i += 16, g++) {
     const __mmask16 k = n - i >= 16 ? (__mmask16)0xFFFF : (__mmask16)((1u << (n - i)) - 1);
     const __m512i m = _mm512_maskz_loadu_epi32(k, mv + i);
+#if !QVS_HIST_AFTER
     // histories: pc * 64 + to indexes the piece-to rows, the quiet key the main table
     const __m512i pidx = _mm512_and_si512(_mm512_srli_epi32(m, 6), _mm512_set1_epi32(0x3ff));
     const __m512i pkind =
         _mm512_permutexvar_epi32(_mm512_and_si512(_mm512_srli_epi32(m, 16), _mm512_set1_epi32(15)), pk_tab);
     const __m512i key = _mm512_or_si512(_mm512_and_si512(m, _mm512_set1_epi32(0xfff)), _mm512_slli_epi32(pkind, 12));
-    __m512i hs = _mm512_mullo_epi32(gather16(k, in.qh, key), _mm512_set1_epi32(in.w_main));
-    hs = _mm512_add_epi32(hs, _mm512_mullo_epi32(gather16(k, in.pw, pidx), _mm512_set1_epi32(in.w_pawn)));
-    const __m512i nr = _mm512_add_epi32(gather16(k, in.h1, pidx), gather16(k, in.h2, pidx));
-    hs = _mm512_add_epi32(hs, _mm512_mullo_epi32(nr, _mm512_set1_epi32(in.w_near)));
-    const __m512i fr = _mm512_add_epi32(_mm512_add_epi32(gather16(k, in.h3, pidx), gather16(k, in.h4, pidx)),
-                                        gather16(k, in.h6, pidx));
-    hs = _mm512_add_epi32(hs, _mm512_mullo_epi32(fr, _mm512_set1_epi32(in.w_far)));
+    // the seven history reads, scalar (see above): same 32-bit sum, same terms (integer addition, no overflow)
+    alignas(64) int kk[16], pp[16], hsa[16];
+    _mm512_store_si512(kk, key);
+    _mm512_store_si512(pp, pidx);
+    const int lanes = n - i >= 16 ? 16 : n - i;
+    for (int j = 0; j < lanes; j++) {
+      const int p = pp[j];
+      hsa[j] = in.qh[kk[j]] * in.w_main + in.pw[p] * in.w_pawn + (in.h1[p] + in.h2[p]) * in.w_near +
+               (in.h3[p] + in.h4[p] + in.h6[p]) * in.w_far;
+    }
+    if (in.w_agree)   // HmAgree (20/11/2026 in the vector path): cont1 and cont2 of the same sign add the smaller one
+      for (int j = 0; j < lanes; j++) {
+        const int v1 = in.h1[pp[j]], v2 = in.h2[pp[j]];
+        if ((v1 ^ v2) >= 0)
+          hsa[j] += in.w_agree * (v1 >= 0 ? std::min(v1, v2) : std::max(v1, v2));
+      }
+    const __m512i hs = _mm512_maskz_loadu_epi32(k, hsa);
     // hs / 1024 truncated toward zero: 1023 is added to the negative sums before the arithmetic shift
     __m512i qv = _mm512_srai_epi32(
         _mm512_add_epi32(hs, _mm512_and_si512(_mm512_srai_epi32(hs, 31), _mm512_set1_epi32(1023))), 10);
+#endif
     // squares and piece type of each lane; the bit tests on 64-bit maps run in two halves of 8 lanes
     const __m512i from = _mm512_and_si512(m, m63), to = _mm512_and_si512(_mm512_srli_epi32(m, 6), m63);
     const __m512i pc = _mm512_and_si512(_mm512_srli_epi32(m, 12), _mm512_set1_epi32(15));
@@ -501,10 +604,30 @@ static inline void quiet_vec_score(const QuietVecIn &in, const int *mv, int *sc,
     // threat term: (mval[pc] * (thr_esc * from_t - thr_ent * to_t)) >> 6 (weights in 1/64, as the scalar path)
     const __m512i th = _mm512_sub_epi32(_mm512_maskz_mov_epi32((__mmask16)fm, _mm512_set1_epi32(in.thr_esc)),
                                         _mm512_maskz_mov_epi32((__mmask16)tm, _mm512_set1_epi32(in.thr_ent)));
+#if QVS_HIST_AFTER
+    const __m512i qv = _mm512_srai_epi32(_mm512_mullo_epi32(th, _mm512_permutexvar_epi32(pc, MV)), 6);
+#else
     qv = _mm512_add_epi32(qv, _mm512_srai_epi32(_mm512_mullo_epi32(th, _mm512_permutexvar_epi32(pc, MV)), 6));
+#endif
     _mm512_mask_storeu_epi32(sc + i, k, qv);
-    flags[g] = (unsigned short)((cm | km) & k);
+    flags[g] = (unsigned short)((cm | km | (in.thr_fl ? fm : 0u)) & k);
   }
+#if QVS_HIST_AFTER
+  // The seven history reads per move, scalar, from the move word: pc * 64 + to indexes the piece-to rows, the quiet
+  // key (from, to, promotion kind) the main table. Same 32-bit sum, same terms; the sum / 1024 truncates toward zero
+  // as the vector form does, and integer addition gives the same score in any order.
+  for (int j = 0; j < n; j++) {
+    const int mj = mv[j], p = (mj >> 6) & 0x3ff, key = (mj & 0xfff) | (kPromoKind[(mj >> 16) & 15] << 12);
+    int hs = in.qh[key] * in.w_main + in.pw[p] * in.w_pawn + (in.h1[p] + in.h2[p]) * in.w_near +
+             (in.h3[p] + in.h4[p] + in.h6[p]) * in.w_far;
+    if (in.w_agree) {   // HmAgree, as in the other form of the loop
+      const int v1 = in.h1[p], v2 = in.h2[p];
+      if ((v1 ^ v2) >= 0)
+        hs += in.w_agree * (v1 >= 0 ? std::min(v1, v2) : std::max(v1, v2));
+    }
+    sc[j] += hs / 1024;
+  }
+#endif
 }
 #endif
 
@@ -570,11 +693,13 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   lesser[R] = by_minor | by_pawn;
   lesser[Q] = by_rook | lesser[R];
   lesser[K] = 0;
-  // ThreatHist: threatened squares per piece type (09_history.inc): the lesser[] maps, plus pawn attacks for pawns.
-  if (ThreatHist) {
-    for (int k = P; k <= K; k++) q.menace[k] = lesser[k];
-    q.menace[P] = by_pawn;
-    q.menace_ready = true;
+  // Futility by move class (FutThr*): the same maps for the quiet gate, and whether one of our pieces is attacked by
+  // a lesser one.
+  if (FutThrSpare | FutThrPlain | FutThrHang) {
+    for (int k = P; k <= K; k++) q.thr_lesser[k] = lesser[k];
+    q.thr_hang = (((td.bitboards[N + us_off] | td.bitboards[B + us_off]) & lesser[N]) |
+                  (td.bitboards[R + us_off] & lesser[R]) | (td.bitboards[Q + us_off] & lesser[Q])) != 0;
+    q.thr_ready = true;
   }
 
   LmpChkCtx local_checks;
@@ -582,185 +707,26 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   if (!checks.ready)
     td_lmp_chk_init(td, checks);
 
-  // The chess-knowledge terms of this node (below). C2OrdReg (C2 idea 5, agent ORDER, 21/10/2026; OFF by default,
-  // SPSA pending) scales each group by the C2 expert that names its regime (09_history.inc, c2_reg_scales). The tests
-  // that decide whether a map is built stay on the parameters themselves, so a scale of 0 only removes the term.
-  int ks_v = KingShield, op_v = OutpostOrder, opb_v = OutpostOrderB, pass_v = PassedPush;
-  int atk_v = AttackOrder, atkq_v = AttackOrderQ;
-  if (C2OrdReg) {   // --- C2 ordering (agent ORDER) ---
-    const C2RegScales rs = c2_reg_scales(td, td.side);
-    ks_v = c2_reg_apply(ks_v, rs.ks);
-    atk_v = c2_reg_apply(atk_v, rs.atk), atkq_v = c2_reg_apply(atkq_v, rs.atk);
-    pass_v = c2_reg_apply(pass_v, rs.pass);
-    op_v = c2_reg_apply(op_v, rs.minor), opb_v = c2_reg_apply(opb_v, rs.minor);
-  }
-
-  // King shield: with the king on its home rank, our pawns next to the king move last. Only while the opponent has
-  // attacking material (KingShieldNpm, non-pawn pieces).
-  U64 shield = 0;
-  if (KingShield) {
-    const int ksq = get_ls1b_index(td.bitboards[us == white ? K : k]);
-    const bool home = us == white ? ksq >= a1 : ksq <= h8;
-    const int *pv = piece_values_mat(td);
-    const int their_npm = pv[N + eoff] * count_bits(td.bitboards[N + eoff]) +
-                          pv[B + eoff] * count_bits(td.bitboards[B + eoff]) +
-                          pv[R + eoff] * count_bits(td.bitboards[R + eoff]) +
-                          pv[Q + eoff] * count_bits(td.bitboards[Q + eoff]);
-    if (home && their_npm >= KingShieldNpm)
-      shield = king_attacks[ksq] & td.bitboards[us == white ? P : p];
-  }
-
-  // Outposts (08/10/2026, the user's idea): a knight going to a square in the enemy half (ranks 4-6 from our side),
-  // defended by our pawn and never attackable by an enemy pawn (no enemy pawn ahead on the adjacent files), is tried
-  // earlier. OutpostSafe: 1 = also, the opponent has no bishop of the square's colour; 2 = also, no knights (the square
-  // cannot be contested by a minor piece). With a8 = 0, white advances toward lower indices.
-  // Squares in front of the enemy pawns, in their direction of travel (front), and squares those pawns can attack as
-  // they advance (span). Our pawn outside both is passed.
-  U64 front = 0, span = 0;
-  if (OutpostOrder || OutpostOrderB || PassedPush) {
-    front = epawns;
-    if (them == white) { front |= front >> 8; front |= front >> 16; front |= front >> 32; }
-    else               { front |= front << 8; front |= front << 16; front |= front << 32; }
-    span = them == white ? ((front >> 7) & not_a_file) | ((front >> 9) & not_h_file)
-                         : ((front << 7) & not_h_file) | ((front << 9) & not_a_file);
-  }
-  U64 outpost = 0;
-  if (OutpostOrder || OutpostOrderB) {
-    const U64 ours_p = td.bitboards[P + us_off];
-    const U64 guarded = us == white ? ((ours_p >> 7) & not_a_file) | ((ours_p >> 9) & not_h_file)
-                                    : ((ours_p << 7) & not_h_file) | ((ours_p << 9) & not_a_file);
-    const U64 rows = us == white ? 0x000000FFFFFF0000ULL : 0x0000FFFFFF000000ULL;   // ranks 4-6 / 5-3
-    outpost = rows & guarded & ~span;
-    if (OutpostSafe >= 1) {
-      constexpr U64 light = 0xAA55AA55AA55AA55ULL;   // a8 (index 0) is a light square
-      const U64 eb = td.bitboards[B + eoff];
-      if (eb & light)  outpost &= ~light;
-      if (eb & ~light) outpost &= light;
-    }
-    if (OutpostSafe >= 2 && td.bitboards[N + eoff])
-      outpost = 0;
-  }
-
-  // Passed-pawn push (08/10/2026): target squares from relative rank PassedPushRank to the seventh where our pawn is
-  // passed. The SEE (>= 0) is asked only of the pawn moves that reach them.
-  U64 passed_to = 0;
-  if (PassedPush) {
-    U64 rows = 0;
-    for (int rr = PassedPushRank; rr <= 7; rr++)
-      rows |= 0xFFULL << (8 * (us == white ? 8 - rr : rr - 1));
-    passed_to = rows & ~(front | span);
-  }
-
-  // Attacks from a safe square (08/10/2026; the rule is ours): for each piece type, the squares
-  // not attacked by the opponent from which that piece would attack a target. Targets: enemy pieces (not pawns, not
-  // the king) of a higher class (pawn < knight = bishop < rook < queen), or of the same or lower class but undefended.
-  // The squares are found backwards, from the target's attacks (pawn: those of an enemy pawn).
-  U64 attack_to[6] = {0, 0, 0, 0, 0, 0};
-  if (AttackOrder || AttackOrderQ) {
-    const U64 safe = ~q.opp_att;
-    const U64 minors = eN | eB;
-    // First pass, over the enemy sliders (the node's map has only the union per kind): the parts of attack_to that do
-    // not depend on `safe` (rooks and the queen are always targets for the bishop, the queen for the rook) and the
-    // lines of each slider for the second pass.
-    U64 aa_b = 0, aa_r = 0, aa_q = 0;            // attack_to[B], [R], [Q]
-    U64 sl_b[16], sl_r[16];                      // bishop and rook attacks of the sliders
-    unsigned char sl_slot[64];                   // index into sl_b/sl_r per square (written only for sliders)
-    int nsl = 0;
-    for (U64 t = eB | eR | eQ; t; pop_lsb_bb(t)) {
-      const int sq = get_ls1b_index(t);
-      const SliderPair sp = get_slider_pair(sq, occ);
-      const U64 b = pair_bishop(sp), r = pair_rook(sp);
-      const U64 mR = 0 - ((eR >> sq) & 1), mQ = 0 - ((eQ >> sq) & 1);
-      aa_b |= b & (mR | mQ);
-      aa_r |= r & mQ;
-      sl_b[nsl] = b;
-      sl_r[nsl] = r;
-      sl_slot[sq] = (unsigned char)nsl++;
-    }
-    // Second pass. Targets: of the bishop er|eq|(minors&safe), of the rook eq|((minors|er)&safe), of the queen
-    // (minors|er)&safe, of the knight as the bishop, of the pawn minors|er|eq. The parts without `safe` are already in
-    // aa_b and aa_r; safe bishops and rooks reuse their first-pass attacks; safe knights (0-2) are the only targets that
-    // need a new computation. Knights and pawns as sets (knight_fill, pawn shifts).
-    for (U64 t = (eB | eR) & safe; t; pop_lsb_bb(t)) {
-      const int sq = get_ls1b_index(t), k = sl_slot[sq];
-      aa_b |= sl_b[k] & (0 - ((eB >> sq) & 1));
-      aa_r |= sl_r[k];
-      aa_q |= sl_b[k] | sl_r[k];
-    }
-    for (U64 t = eN & safe; t; pop_lsb_bb(t)) {
-      const SliderPair sp = get_slider_pair(get_ls1b_index(t), occ);
-      aa_b |= pair_bishop(sp);
-      aa_r |= pair_rook(sp);
-      aa_q |= pair_bishop(sp) | pair_rook(sp);
-    }
-    if (AttackOrder) {
-      const U64 tp = minors | eR | eQ;   // the attacks of an enemy pawn placed on each target
-      attack_to[P] = them == white ? ((tp >> 7) & not_a_file) | ((tp >> 9) & not_h_file)
-                                   : ((tp << 7) & not_h_file) | ((tp << 9) & not_a_file);
-      attack_to[N] = knight_fill(eR | eQ | (minors & safe));
-      attack_to[B] = aa_b;
-      attack_to[R] = aa_r;
-    }
-    if (AttackOrderQ)
-      attack_to[Q] = aa_q;
-#ifdef TRIUMV_VERIFY_AA2   // check: the earlier loops (08/10/2026) must give the same maps
-    {
-      const U64 er = eR, eq = eQ;
-      U64 old[6] = {0, 0, 0, 0, 0, 0}, ok = 0, ob = 0, orr = 0, oq = 0;
-      for (U64 t = eN; t; pop_lsb_bb(t)) ok |= knight_attacks[get_ls1b_index(t)];
-      for (U64 t = eB; t; pop_lsb_bb(t)) ob |= get_bishop_attacks(get_ls1b_index(t), occ);
-      for (U64 t = eR; t; pop_lsb_bb(t)) orr |= get_rook_attacks(get_ls1b_index(t), occ);
-      for (U64 t = eQ; t; pop_lsb_bb(t)) oq |= get_queen_attacks(get_ls1b_index(t), occ);
-      if (AttackOrder) {
-        for (U64 t = minors | er | eq; t; pop_lsb_bb(t)) old[P] |= pawn_attacks[them][get_ls1b_index(t)];
-        for (U64 t = er | eq | (minors & safe); t; pop_lsb_bb(t)) old[N] |= knight_attacks[get_ls1b_index(t)];
-        for (U64 t = er | eq | (minors & safe); t; pop_lsb_bb(t)) old[B] |= get_bishop_attacks(get_ls1b_index(t), occ);
-        for (U64 t = eq | ((minors | er) & safe); t; pop_lsb_bb(t)) old[R] |= get_rook_attacks(get_ls1b_index(t), occ);
-      }
-      if (AttackOrderQ)
-        for (U64 t = (minors | er) & safe; t; pop_lsb_bb(t)) old[Q] |= get_queen_attacks(get_ls1b_index(t), occ);
-      bool same = ok == by_knight && ob == by_bishop && orr == by_rook && oq == by_queen;
-      for (int k = P; k <= Q; k++) same = same && old[k] == attack_to[k];
-      if (!same) {
-        printf("info string AA2 WRONG: attack maps differ\n");
-        fflush(stdout);
-        abort();
-      }
-    }
-#endif
-    // AttackSafeSee 0: target square not attacked by any enemy piece. 1: not attacked by pieces of lower value
-    // (lesser[]), and the exchange on the square is checked move by move with the SEE (below).
-    for (int k = P; k <= Q; k++) attack_to[k] &= AttackSafeSee ? ~lesser[k] : safe;
-  }
-  const int attack_bonus[6] = {atk_v, atk_v, atk_v, atk_v, atkq_v, 0};
-
   // ---- Per-expert weights of the quiet-move score (block 1; docs/development/8.1/SEARCH_1_ORDERING.md) ----
   // tb_e = expert of the node (net_phase), shared by every weight below. (ThreatBal, one threat balance in place of
   // the threat term and the safe-square attack bonuses, lost -17 and was removed on 28/10/2026; code in
   // _backup/Triumviratus_8.1_pre_pulizia_2026-10-28.)
   const int tb_e = search_band(td);
   // A. Reading the histories (HistMix), /1024: main history, pawn history, near continuations (1, 2 plies back), far
-  //    ones (3, 4, 6), first-ply history, and the agreement term (ours): when cont1 and cont2 agree in sign, HmAgree/1024
-  //    of the smaller one is added. Defaults (2048, 2048, 1024, 1024, 1024, 0) give exactly the old sum
+  //    ones (3, 4, 6) and first-ply history. Defaults (2048, 2048, 1024, 1024, 1024) give exactly the old sum
   //    2*main + 2*pawn + cont1..cont6 + first plies (checked by the bench, 16/10/2026; old formula removed).
-  struct HmW { int main, pawn, near_, far_, low, agree; };
-  const HmW hm = tb_e == 0 ? HmW{HmMain0, HmPawn0, HmNear0, HmFar0, HmLow0, HmAgree0}
-               : tb_e == 1 ? HmW{HmMain1, HmPawn1, HmNear1, HmFar1, HmLow1, HmAgree1}
-               : tb_e == 2 ? HmW{HmMain2, HmPawn2, HmNear2, HmFar2, HmLow2, HmAgree2}
-                           : HmW{HmMain3, HmPawn3, HmNear3, HmFar3, HmLow3, HmAgree3};
+  struct HmW { int main, pawn, near_, far_, low; };
+  const HmW hm = tb_e == 0 ? HmW{HmMain0, HmPawn0, HmNear0, HmFar0, HmLow0}
+               : tb_e == 1 ? HmW{HmMain1, HmPawn1, HmNear1, HmFar1, HmLow1}
+               : tb_e == 2 ? HmW{HmMain2, HmPawn2, HmNear2, HmFar2, HmLow2}
+                           : HmW{HmMain3, HmPawn3, HmNear3, HmFar3, HmLow3};
   // B. Checks: bonus and exchange threshold of a direct check per expert (defaults = the old fixed 13323 and -75).
-  //    ChkDisc (ours, off): bonus for a quiet move that discovers a check: the piece is in checks.disc (between one of
-  //    our sliders and the enemy king) and lands off the line to the king (legalgen::line_bb). Skipped at 0.
   const int chk_bonus = by_exp4(tb_e, ChkBonus0, ChkBonus1, ChkBonus2, ChkBonus3);
   const int chk_see = by_exp4(tb_e, ChkSee0, ChkSee1, ChkSee2, ChkSee3);
-  const int chk_disc = by_exp4(tb_e, ChkDisc0, ChkDisc1, ChkDisc2, ChkDisc3);
-  const int eksq = get_ls1b_index(td.bitboards[K + eoff]);
   // B. Threats: leaving and entering a square attacked by a lower-value piece, separate weights per expert (one weight,
-  //    ThreatOrderMul, served both; defaults give the old term). ThrSafe (ours, off): extra bonus when the threatened
-  //    piece escapes to a square no enemy piece attacks (q.opp_att). Skipped at 0.
+  //    ThreatOrderMul, served both; defaults give the old term).
   const int thr_esc = by_exp4(tb_e, ThrEsc0, ThrEsc1, ThrEsc2, ThrEsc3);
   const int thr_ent = by_exp4(tb_e, ThrEnt0, ThrEnt1, ThrEnt2, ThrEnt3);
-  const int thr_safe = by_exp4(tb_e, ThrSafe0, ThrSafe1, ThrSafe2, ThrSafe3);
 
   const PieceToRow &c1 = *f[-1].cont_hist, &c2 = *f[-2].cont_hist, &c3 = *f[-3].cont_hist,
                    &c4 = *f[-4].cont_hist, &c6 = *f[-6].cont_hist;
@@ -777,62 +743,36 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
   const unsigned long long lp_den = 1024ULL + (unsigned long long)ply * by_exp4(tb_e, LpDecay0, LpDecay1, LpDecay2, LpDecay3);
 #endif
   const unsigned long long lp_recip = ply < LOW_PLY_SIZE ? lp_recip_tbl[tb_e][ply] : 0;
-  // C2 idea 5 (21/10/2026, agent A; OFF by default, SPRT pending): a quiet pawn or king move is scored by the change it
-  // makes to the pawn-king skip of Consilium Plebis (mover's view, clamped to +-C2PkScale), C2PkOrder at the clamp. One
-  // subnetwork probe per such move (the thread's pawn-king cache; the child's evaluation hits the entry if it is played).
-  const int c2_pk_order = C2PkOrder, c2_pk_scale = C2PkScale;   // read once: the stores into sc[] could alias them
-  const int c2_pk_node = c2_pk_order ? c2_pk_skip(td) : 0;
-  // C2 idea 6 (21/10/2026, agent ORDER; OFF by default, SPRT pending): the structure history of the node's pawn-king
-  // signature (09_history.inc), null at 0 or on a pawn-king cache miss.
-  const int c2_sw = C2StructHistW;
-  const int *mval = piece_values_mat(td);   // per-expert piece values of the node (see.cpp)
-  const PieceToRow *srow = c2_sw ? c2_struct_row(td) : nullptr;
-  // Pawn breaks (28/10/2026, ours, OFF): ordering bonus for a quiet pawn push that attacks an enemy pawn (pawn_break).
-  const int brk_order = BreakOrder;
-  const U64 their_pawns = td.bitboards[us == white ? p : P];
+  const int *mval = piece_values_mat(td);   // piece values (see.cpp)
 
 #if defined(TRIUMV_VERIFY_VQ)   // check: the vector scores go to vbuf, the scalar loop below fills sc, compared at the end
   int vbuf[256];
   bool vq_on = false;
 #endif
 #if defined(__AVX512F__)
-  // Vector score (quiet_vec_score), when the scalar loop has no term outside it: no threat context, no agreement or
-  // structure history, no discovered-check, safe-escape, pawn-break or pawn-king term (all off by default).
-  if (!ThreatHist && hm.agree == 0 && !srow && !chk_disc && !thr_safe && !brk_order && !c2_pk_order) {
+  // Vector score (quiet_vec_score): the scalar loop below has no term outside it. The direct checks are finished on
+  // flagged lanes. (The chess-knowledge, agreement and cheap ordering terms that used the kn_to, from_fl, w_agree and
+  // thr_fl slots were retired on 11/12/2026; the slots stay empty. The structure history PkHistW and the pawn-king
+  // ordering term PkOrder, which kept the scalar loop, were retired on 13/12/2026.)
+  {
 #if defined(TRIUMV_VERIFY_VQ)
     int *const vs = vbuf;
     vq_on = true;
 #else
     int *const vs = sc;
 #endif
-    U64 kn_to[6];   // target squares where a chess-knowledge term can apply, per piece type
-    for (int k = P; k <= K; k++) kn_to[k] = attack_to[k];
-    kn_to[N] |= outpost;
-    kn_to[B] |= outpost;
-    kn_to[P] |= passed_to;
+    const U64 kn_to[6] = {0, 0, 0, 0, 0, 0};
     const QuietVecIn in = {td.quiet_hist[us], &prow[0][0], &c1[0][0], &c2[0][0], &c3[0][0], &c4[0][0], &c6[0][0],
                            hm.main, hm.pawn, hm.near_, hm.far_, us_off, thr_esc, thr_ent, lesser, checks.chk, kn_to,
-                           shield, mval};
+                           0, mval, 0, false};
     unsigned short flags[16];
     quiet_vec_score(in, mv, vs, n, flags);
-    for (int g = 0; 16 * g < n; g++)   // the flagged moves: direct checks and chess-knowledge terms, as below
+    for (int g = 0; 16 * g < n; g++)   // the flagged moves: direct checks, as below
       for (unsigned fl = flags[g]; fl; fl &= fl - 1) {
         const int i = 16 * g + __builtin_ctz(fl), m = mv[i];
-        const int pc = move_piece(m), to = move_to(m), from = move_from(m), pt = pc - us_off;
-        int s = vs[i];
+        const int pc = move_piece(m), to = move_to(m), pt = pc - us_off;
         if (((checks.chk[pt] >> to) & 1) && see_holds_q(td, q, m, chk_see))
-          s += chk_bonus;
-        if (shield >> from & 1)
-          s -= ks_v;
-        if (pt == N && (outpost >> to & 1))
-          s += op_v;
-        if (pt == B && (outpost >> to & 1))
-          s += opb_v;
-        if ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0)))
-          s += attack_bonus[pt];
-        if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
-          s += pass_v;
-        vs[i] = s;
+          vs[i] += chk_bonus;
       }
     if (ply < LOW_PLY_SIZE)   // first plies: their history for every move, as below
       for (int i = 0; i < n; i++) {
@@ -851,25 +791,15 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
     const int m = mv[i];
     const int pc = move_piece(m), to = move_to(m), from = move_from(m), pt = pc - us_off;   // our move
     const int key = quiet_key(m);
-    const int hctx = (ThreatHist && !get_move_promoted(m))
-                         ? (int)((q.menace[pt] >> from) & 1) | (int)((q.menace[pt] >> to) & 1) << 1 : 0;
     const int v1 = c1[pc][to], v2 = c2[pc][to];
-    long long hs = (long long)hm.main * qh_order(td, us, key, hctx) + (long long)hm.pawn * prow[pc][to] +
+    long long hs = (long long)hm.main * qh_order(td, us, key) + (long long)hm.pawn * prow[pc][to] +
                    (long long)hm.near_ * (v1 + v2) + (long long)hm.far_ * (c3[pc][to] + c4[pc][to] + c6[pc][to]);
-    if ((v1 ^ v2) >= 0)   // same sign (zero included): the agreement is the smaller one in absolute value
-      hs += (long long)hm.agree * (v1 >= 0 ? std::min(v1, v2) : std::max(v1, v2));
-    if (srow)   // --- C2 ordering (agent ORDER) ---
-      hs += (long long)c2_sw * (*srow)[pc][to];
     int s = (int)(hs / 1024);
     if (((checks.chk[pt] >> to) & 1) && see_holds_q(td, q, m, chk_see))
       s += chk_bonus;
-    if (chk_disc && ((checks.disc >> from) & 1) && !((legalgen::line_bb[from][eksq] >> to) & 1))
-      s += chk_disc;
     {
       const int from_t = int((lesser[pt] >> from) & 1), to_t = int((lesser[pt] >> to) & 1);
       s += (mval[pc] * (thr_esc * from_t - thr_ent * to_t)) >> 6;   // weights in 1/64 (01_params.inc)
-      if (thr_safe && from_t && !((q.opp_att >> to) & 1))
-        s += mval[pc] * thr_safe;
     }
     if (ply < LOW_PLY_SIZE) {
       const int x = 8 * td.low_ply_hist[ply][key];
@@ -879,22 +809,6 @@ static void score_quiets(MoveQueue &q, const int *mv, int *sc, int n) {
       if ((x < 0 ? -lq : lq) != (long long)x * 1024 / (long long)lp_den) { printf("info string AA2 WRONG: low ply\n"); fflush(stdout); abort(); }
 #endif
       s += (x < 0 ? -lq : lq) * hm.low / 1024;
-    }
-    if (shield >> from & 1)
-      s -= ks_v;
-    if (pt == N && (outpost >> to & 1))
-      s += op_v;
-    if (pt == B && (outpost >> to & 1))
-      s += opb_v;
-    if ((attack_to[pt] >> to & 1) && (!AttackSafeSee || see_holds_q(td, q, m, 0)))
-      s += attack_bonus[pt];
-    if (pt == P && (passed_to >> to & 1) && see_holds_q(td, q, m, 0))
-      s += pass_v;
-    if (brk_order && pt == P && !get_move_promoted(m) && (pawn_attacks[us][to] & their_pawns))
-      s += brk_order;
-    if (c2_pk_order && (pt == P || pt == K) && !get_move_promoted(m)) {
-      const int d = std::clamp(c2_pk_skip_after(td, m) - c2_pk_node, -c2_pk_scale, c2_pk_scale);
-      s += c2_pk_order * d / c2_pk_scale;
     }
     sc[i] = s;
   }
@@ -917,27 +831,24 @@ __attribute__((noinline)) static void fill_tactics(MoveQueue &q) {
   ThreadData &td = *q.td;
   moves ml[1];
   int sc[256];
+  // The hash move has already been handed out (QS_HASH): it is left out of the list, so the loops of queue_next no
+  // longer compare it at every move (same order, same tree). The legal generator drops it as it writes (26/11/2026,
+  // ListSink::skip); the pseudo-legal one (Chess960) is compacted here in place, without branches.
+  int n = 0;
   if (td_lists_legal())
-    ml->count = legal_generate_stage<legalgen::TACTICS>(td, q.lgen, ml->moves);
-  else
+    n = ml->count = legal_generate_stage<legalgen::TACTICS>(td, q.lgen, ml->moves, q.hash_move);
+  else {
     td_generate_moves(td, ml, /*captures_only=*/true, /*quiets_only=*/false, /*known_in_check=*/0,
                       /*promo_quiet=*/true, /*promo_queen_only=*/true);
-  // The hash move has already been handed out (QS_HASH): it is removed here by compacting in place, without
-  // branches, so the loops of queue_next no longer compare it at every move (same order, same tree).
-  int n = 0;
-  for (int i = 0; i < ml->count; i++) {
-    const int m = ml->moves[i];
-    ml->moves[n] = m;
-    n += m != q.hash_move;
+    for (int i = 0; i < ml->count; i++) {
+      const int m = ml->moves[i];
+      ml->moves[n] = m;
+      n += m != q.hash_move;
+    }
   }
   q.ex = search_band(td);   // expert of the node: capture weights and group thresholds
   q.good_capt = by_exp4(q.ex, StGood0, StGood1, StGood2, StGood3);
-  int promo = PromoOrder, bpair = BishopPairCapt;
-  if (C2OrdReg) {   // --- C2 ordering (agent ORDER) --- idea 5: the two chess-knowledge terms of the captures by regime
-    const C2RegScales rs = c2_reg_scales(td, td.side);
-    promo = c2_reg_apply(promo, rs.pass);
-    bpair = c2_reg_apply(bpair, rs.minor);
-  }
+  const int promo = PromoOrder, bpair = BishopPairCapt;
   for (int i = 0; i < n; i++)
     sc[i] = score_tactic(td, ml->moves[i], q.ex, promo, bpair);
   // C2 ideas 2 and 3 (21/10/2026, agent A; OFF by default, SPRT pending), main search only. C2SwitchOrder: a capture
@@ -966,13 +877,15 @@ __attribute__((noinline)) static void fill_quiets(MoveQueue &q) {
   ThreadData &td = *q.td;
   moves ml[1];
   int sc[256];
-  if (td_lists_legal())
-    ml->count = legal_generate_stage<legalgen::QUIETS>(td, q.lgen, ml->moves);
-  else
-    td_generate_moves(td, ml, /*captures_only=*/false, /*quiets_only=*/true, /*known_in_check=*/0);
-  // The queen promotion is already among the tactical moves and the hash move has been handed out: both are removed
-  // by compacting in place, without branches.
+  // The queen promotion is already among the tactical moves and the hash move has been handed out: both are left out.
+  // The legal generator does not write them (26/11/2026: stage QUIETS_NQ, ListSink::skip; before, this function read
+  // the whole list again to compact it, and the vector reload of moves just stored one by one stalled: Zen 4 profile,
+  // ~8 cycles per node on that line). The pseudo-legal lists (Chess960) are compacted in place, without branches.
   int n = 0;
+  if (td_lists_legal())
+    n = ml->count = legal_generate_stage<legalgen::QUIETS_NQ>(td, q.lgen, ml->moves, q.hash_move);
+  else {
+    td_generate_moves(td, ml, /*captures_only=*/false, /*quiets_only=*/true, /*known_in_check=*/0);
 #if defined(__AVX512F__)
   // (28/10/2026 night, speed, same list) 16 moves at a time: queen promotion = promotion field 4 (Q) or 10 (q); the
   // kept moves are packed in register (vpcompressd) and stored whole. The store at n <= i never reaches the moves not
@@ -1014,14 +927,9 @@ __attribute__((noinline)) static void fill_quiets(MoveQueue &q) {
     n += (promo_kind(m) != Q) & (m != q.hash_move);
   }
 #endif
+  }
   q.n_all = q.n_tact + n;
   score_quiets(q, ml->moves, sc, n);
-  if (LmrRank) {   // LmrRank: the highest score among the quiet moves (including the unsorted ones below the limit)
-    int top = n ? sc[0] : 0;
-    for (int i = 1; i < n; i++)
-      top = std::max(top, sc[i]);
-    q.quiet_top = top;
-  }
   // D. Expert already chosen by fill_tactics (quiet moves always come after captures, same position): StSort sets how
   //    many quiet moves are sorted, StQuiet the boundary between good and bad ones.
   const int limit = -by_exp4(q.ex, StSort0, StSort1, StSort2, StSort3) * q.depth;
@@ -1053,15 +961,16 @@ __attribute__((noinline)) static void fill_evasions(MoveQueue &q) {
   ThreadData &td = *q.td;
   moves ml[1];
   int sc[256];
-  if (td_lists_legal())
-    ml->count = legal_generate_stage<legalgen::ALL>(td, q.lgen, ml->moves);
-  else
-    td_generate_moves(td, ml, false, false, /*known_in_check=*/1);
   int n = 0;   // without the hash move, already handed out (see fill_tactics)
-  for (int i = 0; i < ml->count; i++) {
-    const int m = ml->moves[i];
-    ml->moves[n] = m;
-    n += m != q.hash_move;
+  if (td_lists_legal())
+    n = ml->count = legal_generate_stage<legalgen::ALL>(td, q.lgen, ml->moves, q.hash_move);
+  else {
+    td_generate_moves(td, ml, false, false, /*known_in_check=*/1);
+    for (int i = 0; i < ml->count; i++) {
+      const int m = ml->moves[i];
+      ml->moves[n] = m;
+      n += m != q.hash_move;
+    }
   }
   const PieceToRow &c1 = *q.f[-1].cont_hist;
   // Tactical moves ahead of every quiet one: 1 << 20 is enough (|quiet| <= LIM_QUIET + LIM_FOLLOW = 37,183) and fits
@@ -1073,9 +982,8 @@ __attribute__((noinline)) static void fill_evasions(MoveQueue &q) {
   const int he_main = by_exp4(eex, HeMain0, HeMain1, HeMain2, HeMain3), he_cont = by_exp4(eex, HeCont0, HeCont1, HeCont2, HeCont3);
   for (int i = 0; i < n; i++) {
     const int m = ml->moves[i];
-    sc[i] = is_tactical(m) ? piece_values_mat(td)[td.piece_on[move_to(m)] & 15] +
-                                 pawn_struct_adj(td, move_to(m), td.piece_on[move_to(m)]) + (1 << 20)
-                           : (he_main * qh_order(td, td.side, quiet_key(m), quiet_ctx(q, m)) +
+    sc[i] = is_tactical(m) ? piece_values_mat(td)[td.piece_on[move_to(m)] & 15] + (1 << 20)
+                           : (he_main * qh_order(td, td.side, quiet_key(m)) +
                               he_cont * c1[move_piece(m)][move_to(m)]) / 1024;
   }
   q.n_all = q.n_tact = n;
@@ -1121,7 +1029,13 @@ static bool cpu_vendor_intel() {
 // (15/10/2026) Off in the AVX-512 builds (avx512, vnni512, avx512icl): on the Xeon, without this prefetch, -0.40%
 // cycles per node in the middlegame and -0.72% in endgames. On where it was measured: Intel without AVX-512 (12th-14th
 // generation) in the avx2, avx2-nopext and avxvnni builds.
-#if defined(USE_AVX512)
+// (22/11/2026) On in the avx512icl build on AMD, i.e. Zen 4 and Zen 5 (the only AMD CPUs that run it): Zen 4, xperf,
+// 9.0 with Lex Hortensia, cycles per node -1.2% middlegame / -1.6% endgame (12 rounds, A/A 0.0 / +0.3%; the first
+// capture of 8 rounds gave -1.2 / -2.0%). The Xeon (avx512) stays off: +0.9 / +0.7% there. Intel CPUs that run
+// avx512icl (Ice Lake, Sapphire Rapids) are not measured: off.
+#if defined(USE_AVX512ICL)
+static const bool g_next_prefetch = !cpu_vendor_intel();
+#elif defined(USE_AVX512)
 static const bool g_next_prefetch = false;
 #else
 static const bool g_next_prefetch = cpu_vendor_intel();
@@ -1133,9 +1047,13 @@ static inline void queue_prefetch(const MoveQueue &q, int m) {
 }
 
 // Next pseudo-legal move, 0 when the queue is empty. The hash move is handed out once.
-static int queue_next(MoveQueue &q) {
+// (25/11/2026, speed, same moves) queue_next (below) runs ~2.1 times per node, and out of line it paid eight saved
+// registers and the setup of its constants at every call, also when it only handed out the next move of a range that
+// needs no test. Those two cases, the next quiet move of a sorted range (quiet_split known) and the next capture of the
+// quiescence and of the evasions (QS_DRAIN outside ProbCut), are inline in queue_next and run the same steps as the
+// state machine; every other call goes to queue_next_full.
+__attribute__((noinline)) static int queue_next_full(MoveQueue &q) {
   ThreadData &td = *q.td;
-  q.rank_ok = false;   // LmrRank: set back to true only by the exits of the sorted quiet moves (below)
   for (;;) {
     switch (q.step) {
     case QS_HASH:
@@ -1169,24 +1087,20 @@ static int queue_next(MoveQueue &q) {
       q.step = QS_QUIET_HIGH;
       break;
 
-    // Past the move count (quiets_off) the quiet stages stop (LmpKeepScore, which kept some quiet moves past the count,
-    // closed negative and removed 04/11/2026).
+    // Past the move count (quiets_off) the quiet stages stop.
     case QS_QUIET_HIGH:
       if (q.quiet_split >= 0) {   // the good moves are the prefix [n_tact, quiet_split)
-        while (!q.quiets_off && q.cur < q.quiet_split) {
+        if (!q.quiets_off && q.cur < q.quiet_split) {
           const ScoredMove sm = q.list[q.cur++];
           if (q.cur < q.n_all)
             queue_prefetch(q, q.list[q.cur].move);
-          q.rank_ok = true, q.last_score = sm.score;
           return sm.move;
         }
       } else
         while (!q.quiets_off && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
-          if (sm.score > q.good_quiet) {
-            q.rank_ok = true, q.last_score = sm.score;
+          if (sm.score > q.good_quiet)
             return sm.move;
-          }
         }
       q.step = QS_TACT_LOSE;
       break;
@@ -1204,20 +1118,17 @@ static int queue_next(MoveQueue &q) {
 
     case QS_QUIET_LOW:
       if (q.quiet_split >= 0) {   // the bad moves are the rest [quiet_split, n_all), already in order
-        while (!q.quiets_off && q.cur < q.n_all) {
+        if (!q.quiets_off && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
           if (q.cur < q.n_all)
             queue_prefetch(q, q.list[q.cur].move);
-          q.rank_ok = true, q.last_score = sm.score;
           return sm.move;
         }
       } else
         while (!q.quiets_off && q.cur < q.n_all) {
           const ScoredMove sm = q.list[q.cur++];
-          if (sm.score <= q.good_quiet) {
-            q.rank_ok = true, q.last_score = sm.score;
+          if (sm.score <= q.good_quiet)
             return sm.move;
-          }
         }
       q.step = QS_DONE;
       break;
@@ -1248,4 +1159,32 @@ static int queue_next(MoveQueue &q) {
       return 0;
     }
   }
+}
+static inline int queue_next(MoveQueue &q) {
+  const int step = q.step;
+  if (step == QS_QUIET_HIGH || step == QS_QUIET_LOW) {
+    // The sorted ranges of QS_QUIET_HIGH [.., quiet_split) and QS_QUIET_LOW [.., n_all), as in queue_next_full.
+    const int end = step == QS_QUIET_HIGH ? q.quiet_split : q.n_all;
+    if (q.quiet_split >= 0 && !q.quiets_off && q.cur < end) {
+      const ScoredMove sm = q.list[q.cur++];
+      if (q.cur < q.n_all)
+        queue_prefetch(q, q.list[q.cur].move);
+      return sm.move;
+    }
+#if defined(USE_AVX512) && !defined(USE_VNNI)
+  } else if (step == QS_HASH && q.hash_move) {
+    // (26/11/2026, speed, same moves) The hash move, first move of a node that has one, as in QS_HASH of
+    // queue_next_full: when it cuts, the node never calls the out-of-line function. avx512 build only: Xeon xperf,
+    // three rounds, -0.36% cycles per node in the middlegame on average; on the Zen 4 (avx512icl) it was level in the
+    // middlegame and worse in endgames, and the other builds are not measured.
+    q.step    = q.kind == QK_EVADE ? QS_EVADE_FILL : q.kind == QK_MAIN ? QS_TACT_FILL : QS_ONLY_TACT_FILL;
+    return q.hash_move;
+#endif
+  } else if (step == QS_DRAIN && q.kind != QK_CUTS && q.cur < q.n_tact) {
+    const ScoredMove sm = q.list[q.cur++];
+    if (q.cur < q.n_tact)
+      queue_prefetch(q, q.list[q.cur].move);
+    return sm.move;
+  }
+  return queue_next_full(q);
 }

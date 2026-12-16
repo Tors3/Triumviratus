@@ -37,9 +37,6 @@ int nn_reload_big(const char* net_path);
 // a change reloads the current network. Call with no search running. Returns 1 if the network was reloaded.
 int nn_set_passed_scale(int pct);
 
-// C2PkStale (27/10/2026): 1 = on a pawn-king cache miss the handle reuses the outputs of its last lookup (set by the
-// search for shallow nodes before evaluating), 0 = compute as usual.
-void nn_set_pk_stale(void* handle, int on);
 // NumaSpread (03/11/2026, 15_threads.inc): the calling thread reads the network copy of its NUMA node; a thread's
 // handle moved to the memory of its node.
 void nn_bind_node_net(int node);
@@ -127,15 +124,19 @@ static inline int cn_sig(int n, int b, int r, int q) {
 int nn_pk_skip(void* handle, const unsigned long long* bb, int side_white);
 // Empties the handle's pawn-king cache (search_clear, every new game); a null handle is ignored.
 void nn_pk_cache_clear(void* handle);
+// PSQT change of a quiet move (19/11/2026, ordering levers OrdPsqt*): the network's piece-square table row of the piece
+// on its new square minus its old one, in the output bucket of `pieces` pieces, side to move's view (stm 0 white, 1
+// black), in the units of the psqt output. Two table reads; 0 when no network is loaded.
+int nn_psqt_delta(int pc, int from, int to, int pieces, int stm);
+// The same table for direct reads (20/11/2026, speed: one call per node instead of one per move): int32
+// [16 pieces][65 squares][8 output buckets], White's view; nullptr when no network is loaded.
+const int* nn_pst_table();
 
 // --- C2 signals (agent B) ---
 // What only Consilium Plebis has, for the code outside the main search loop (21/10/2026). bb[12] as in nn_pos_eval.
-// nn_pk_signature: the pawn-king subnetwork of the board (from the thread's cache, computed and stored on a miss),
-// reduced to the signs of the `bits` most variable of its 32 outputs against their medians (bit i = output of rank i
-// above its median; ranks and medians measured at load): a coarse key of the pawn structure as the network reads it
-// (CorrPkW). With compute = 0 the subnetwork is never run: -1 when the board's entry is not in the cache. What the
-// subnetwork adds to the evaluation (cn::pk_effect) is used inside the bridge (C2Conv*).
-long long nn_pk_signature(void* handle, const unsigned long long* bb, int side_white, int bits, int compute);
+// What the subnetwork adds to the evaluation (cn::pk_effect) is used inside the bridge (C2Conv*). (nn_pk_signature,
+// the signs of the pawn-king outputs against their medians, lost its last reader with PkHistW on 13/12/2026; the
+// signature stays in cn.cpp for the C2B_STATS build.)
 // What the pawn-king subnetwork added to the positional output (side to move, positional units) in the last network
 // evaluation of the thread (nn_pos_eval; not refreshed by an evaluation taken from the hash). Computed only while
 // nn_want_pk_effect(1) or C2ConvW is on (one more pass of the layers after l1 per evaluation); otherwise stale/0.
@@ -158,7 +159,7 @@ static inline int c2_conv_lean(int v, int from, int cap) {
 // The exact pawn-king effect (cn::pk_effect: what the subnetwork adds to the positional output, side to move's view,
 // positional units) of the thread's CURRENT position, for the search version (C2ConvPkSrc 1). Never a value left by
 // another position: nn_pk_effect_fresh is valid only right after nn_pos_eval evaluated this very position with the
-// network (incremental path; the search knows it from nn_last_disagree >= 0) and costs one pass of the layers after
+// network (incremental path; the search knows it from a last_disagree >= 0) and costs one pass of the layers after
 // l1 (none when C2ConvW already computed it in that evaluation); nn_pk_effect_now works at any time: it brings the
 // accumulators of the top state up to date (the children need them anyway), reruns the forward pass and adds that
 // pass (the engine must have caught up the dirty stack first, as for nn_pos_eval). 0 when no network is loaded.
@@ -167,8 +168,8 @@ int nn_pk_effect_fresh(void* handle, const unsigned long long* bb, const unsigne
                        int side_white);
 int nn_pk_effect_now(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
                      int side_white);
-// Evaluation terms of the search parameters C2Conv* and C2EvalExp0..7 (01_params.inc), set at the start of each
-// search (15_threads.inc). All 0 = the evaluation is unchanged. conv = {weight /1024, from, cap}; exp_scale[8] /1024.
+// Evaluation terms of the search parameters C2Conv* and C2EvalExp0..5 (01_params.inc), set at the start of each
+// search (15_threads.inc). All 0 = the evaluation is unchanged. conv = {weight /1024, from, cap}; exp_scale[6] /1024.
 void     nn_set_c2_eval(const int* conv, const int* exp_scale);
 
 // Memory hint from the make (board before the move, bb[12] as above; phase = material band after the move): asks for
@@ -187,13 +188,21 @@ void  nn_prefetch_move(const unsigned long long* bb, int phase, int pc, int from
 // Evaluate the current position (internal units, side to move). The network reads the engine's board: bb[12] in the
 // order P,N,B,R,Q,K,p,n,b,r,q,k, occ[3] = white/black/all, mailbox[64] with -1 = empty, all with a8 = 0. side_white and
 // rule50 are the search's. The dirty states up to this position must be complete (the engine's nn_dirty_catch_up).
-int   nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
-                  int side_white, int rule50);
-
-// |psqt - positional| of the last nn_pos_eval on this thread (19/10/2026): how much the two parts of the network
-// disagree on the position, read by the search (RdDisagree). The caller resets it to -1 before an evaluation that may
-// come from the hash instead of the network.
-extern thread_local int nn_last_disagree;
+// *last_disagree: |psqt - positional| of this evaluation (19/10/2026): how much the two parts of the network disagree on
+// the position, read by the search (RdDisagree). Written only by an evaluation of the incremental network; the caller
+// resets it to -1 before an evaluation that may come from the hash instead of the network.
+// (25/11/2026, speed, same values) A field of the caller's thread (ThreadData::nn_disagree) instead of a thread_local of
+// this unit: with clang-cl every access to a thread_local of another unit went through the thread's TLS block and the
+// on-demand initialisation guard (gs:[0x58], the TLS index, a test), up to three times per evaluation of the search.
+// (25/11/2026, speed, same values) In the System V convention on Windows (clang), as cn::evaluate it calls and the
+// search functions that call it (consilium/cn.h, CN_EVAL_CC): no callee-saved xmm6-15 to keep along the chain.
+#if defined(_WIN64) && defined(__clang__)
+    #define NN_EVAL_CC __attribute__((sysv_abi))
+#else
+    #define NN_EVAL_CC
+#endif
+NN_EVAL_CC int nn_pos_eval(void* handle, const unsigned long long* bb, const unsigned long long* occ, const int* mailbox,
+                           int side_white, int rule50, int* last_disagree);
 
 // nnueverify: evaluations compared and evaluations that differed since startup.
 unsigned long long nn_verify_count(void);

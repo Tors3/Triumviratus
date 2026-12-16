@@ -27,10 +27,11 @@
 //  * AVX2 -- hyperbola quintessence: on a line with at most one square per rank (diagonals, file), reversing the
 //    bytes of a bitboard reverses the order of the line, so
 //        att = ((x - 2s) ^ bswap(bswap(x) - 2 bswap(s))) & line,   x = occ & line, s = the slider's bit
-//    pair_hqs (default): the two diagonals in one xmm register (vpshufb reverses the bytes of each lane), while the
-//    rook is computed in general registers at the same time: the file with the same formula and bswap, the rank from
-//    a table of 8 x 64 bytes (attacks from each file for each occupancy of the six inner squares of the rank). The
-//    two halves run on different execution ports and nothing crosses the halves of a ymm register.
+//    pair_hqs (-DSLIDERS_WIDE_HQS): the two diagonals in one xmm register (vpshufb reverses the bytes of each lane),
+//    while the rook is computed in general registers at the same time: the file with the same formula and bswap, the
+//    rank from a table of 8 x 64 bytes (attacks from each file for each occupancy of the six inner squares of the
+//    rank). The two halves run on different execution ports and nothing crosses the halves of a ymm register.
+//    pair_hqc (default since 30/11/2026): pair_hqs on 32-byte records, see its comment below.
 //    pair_hq (-DSLIDERS_FORCE_HQ): diagonals and file in three lanes of one ymm register, rank from the table.
 //
 //  * Scalar (no AVX2, other processors) -- obstruction difference line by line.
@@ -174,6 +175,37 @@ inline __m128i pair_hqs(int sq, u64 occ) {
     // file: one square per rank, so bswap reverses it
     const u64 x    = occ & B.file;
     const u64 file = ((x - B.twoS[0]) ^ bswap64(bswap64(x) - B.twoSRev[0])) & B.file;
+    const u64 rook = file | rank_attacks(sq, occ);
+    return _mm_unpacklo_epi64(_mm_or_si128(d, _mm_unpackhi_epi64(d, d)), _mm_cvtsi64_si128(static_cast<long long>(rook)));
+}
+
+// pair_hqc (30/11/2026, speed, same attacks; the AVX2 default, -0.32% / -0.35% cycles per node against pair_hqs on
+// the Xeon, mg / eg): the record of a square in 32 bytes instead of 64, two squares per cache line, 2 KB for the board. It
+// keeps the three lines and the slider's bit only. None of our lines holds the slider's own square, so x = occ & line
+// has a zero there and x - s borrows exactly like (x | s) - 2s (both leave every bit from s up to the first blocker set
+// and clear the blocker): the bit replaces twice the bit, and the reversed bit is one byte reversal of it (vpshufb in
+// the vector half, bswap in the scalar half) instead of a stored value. Two more operations per call against two fewer
+// loads and half the table.
+struct alignas(32) LinesCompact {   // (diagonal, antidiagonal), the file, the slider's bit
+    u64 line[2], file, bit;
+};
+extern LinesCompact g_linesC[64];
+inline __m128i pair_hqc(int sq, u64 occ) {
+    const LinesCompact* pC = &g_linesC[sq];
+#if defined(__clang__) || defined(__GNUC__)
+    __asm__("" : "+r"(pC));   // base + index, as in pair_hqs
+#endif
+    const LinesCompact& C   = *pC;
+    const __m128i       rev = _mm_setr_epi8(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
+    const __m128i       l   = _mm_load_si128(reinterpret_cast<const __m128i*>(C.line));
+    const __m128i       s   = _mm_set1_epi64x(static_cast<long long>(C.bit));
+    const __m128i       x   = _mm_and_si128(_mm_set1_epi64x(static_cast<long long>(occ)), l);
+    const __m128i       fwd = _mm_sub_epi64(x, s);
+    const __m128i       bwd = _mm_sub_epi64(_mm_shuffle_epi8(x, rev), _mm_shuffle_epi8(s, rev));
+    const __m128i       d   = _mm_and_si128(_mm_xor_si128(fwd, _mm_shuffle_epi8(bwd, rev)), l);
+    // file: one square per rank, so bswap reverses it
+    const u64 xf   = occ & C.file;
+    const u64 file = ((xf - C.bit) ^ bswap64(bswap64(xf) - bswap64(C.bit))) & C.file;
     const u64 rook = file | rank_attacks(sq, occ);
     return _mm_unpacklo_epi64(_mm_or_si128(d, _mm_unpackhi_epi64(d, d)), _mm_cvtsi64_si128(static_cast<long long>(rook)));
 }
