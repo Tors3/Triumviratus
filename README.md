@@ -10,13 +10,13 @@
 [![C++](https://img.shields.io/badge/language-C%2B%2B-00599C.svg)](source/)
 ![UCI](https://img.shields.io/badge/protocol-UCI-brightgreen.svg)
 ![NNUE](https://img.shields.io/badge/evaluation-NNUE-orange.svg)
-[![Downloads](https://img.shields.io/github/downloads/Tors3/Triumviratus/total?label=downloads)](https://github.com/Tors3/Triumviratus/releases)
+[![Downloads](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Tors3/Triumviratus/badges/total.json)](https://github.com/Tors3/Triumviratus/releases)
 
 **by Francesco Torsello**
 
 <sub>in collaboration with Maurizio Platino</sub>
 
-**Current release: [Triumviratus 8.1](https://github.com/Tors3/Triumviratus/releases/tag/v8.1)** (November 2026) · `main`: development after 8.1
+**Current release: [Triumviratus 9.0](https://github.com/Tors3/Triumviratus/releases/tag/v9.0)** (December 2026) · `dev`: development of 9.1
 
 **Triumviratus is becoming a community project.** The project has a Discord server where the development is followed,
 ideas are shared and contributions are discussed: to join, just contact me ([@Tors3](https://github.com/Tors3) on
@@ -29,7 +29,7 @@ has given you a good game, you can help it learn the next one. Every contributio
 
 **Downloads of each release**
 
-[![9.0 pre](https://img.shields.io/github/downloads/Tors3/Triumviratus/v9.0-prerelease-20261124/total?label=v9.0%20pre)](https://github.com/Tors3/Triumviratus/releases/tag/v9.0-prerelease-20261124)
+[![9.0](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Tors3/Triumviratus/badges/v9.0.json)](https://github.com/Tors3/Triumviratus/releases/tag/v9.0)
 [![8.1](https://img.shields.io/github/downloads/Tors3/Triumviratus/v8.1/total?label=v8.1)](https://github.com/Tors3/Triumviratus/releases/tag/v8.1)
 [![8.0](https://img.shields.io/github/downloads/Tors3/Triumviratus/v8.0/total?label=v8.0)](https://github.com/Tors3/Triumviratus/releases/tag/v8.0)
 [![7.0](https://img.shields.io/github/downloads/Tors3/Triumviratus/v7.0/total?label=v7.0)](https://github.com/Tors3/Triumviratus/releases/tag/v7.0)
