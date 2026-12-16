@@ -465,12 +465,6 @@ static inline void nn_make_dirty(ThreadData &td, int piece, int source, int targ
     if (promoted) dec(promoted, 1);
     int e1w = rt[cn_sig(n[0], bsh[0], r[0], q[0]) * 54 + cn_sig(n[1], bsh[1], r[1], q[1])];
     int e1b = rt[cn_sig(n[1], bsh[1], r[1], q[1]) * 54 + cn_sig(n[0], bsh[0], r[0], q[0])];
-    // Expert holds (25/10/2026, 01_params.inc, off): keep the parent's experts (C2HoldDepth, C2HoldQs: the frame said
-    // so through td.nn_hold) while the true one is close enough. C2HoldRoot and C2HoldPv removed on 27/10/2026.
-    if ((C2HoldDepth || C2HoldQs) && td.nn_hold) {
-      if (std::abs(e1w - e0w) <= C2HoldDist) e1w = e0w;
-      if (std::abs(e1b - e0b) <= C2HoldDist) e1b = e0b;
-    }
     dp.phase = (std::uint8_t)(e1w | e1b << 4);
     dp.phaseChanged = (std::uint8_t)((e0w != e1w) | (e0b != e1b) << 1);
   } else {

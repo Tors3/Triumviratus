@@ -193,20 +193,22 @@ static constexpr auto make_hist_recip = [](const std::array<int, 16> &div) {
 // below; release: constants). g_c2_node: some idea reads the experts of the node, computed once in node_open;
 // g_c2_red: some idea moves the reduction of a move. Both false at the defaults, so a node pays one test.
 // ---------------------------------------------------------------------------
+// (16/12/2026) Six experts, those of Lex Hortensia (the loader keeps every expert below 6); were 8.
 #define C2_TAB_LIST                                                                                                    \
-  {{C2Rfp0, C2Rfp1, C2Rfp2, C2Rfp3, C2Rfp4, C2Rfp5, C2Rfp6, C2Rfp7},                                                    \
-   {C2Fut0, C2Fut1, C2Fut2, C2Fut3, C2Fut4, C2Fut5, C2Fut6, C2Fut7},                                                    \
-   {C2Lmr0, C2Lmr1, C2Lmr2, C2Lmr3, C2Lmr4, C2Lmr5, C2Lmr6, C2Lmr7},                                                    \
-   {C2Nmp0, C2Nmp1, C2Nmp2, C2Nmp3, C2Nmp4, C2Nmp5, C2Nmp6, C2Nmp7}}
+  {{C2Rfp0, C2Rfp1, C2Rfp2, C2Rfp3, C2Rfp4, C2Rfp5},                                                                    \
+   {C2Fut0, C2Fut1, C2Fut2, C2Fut3, C2Fut4, C2Fut5},                                                                    \
+   {C2Lmr0, C2Lmr1, C2Lmr2, C2Lmr3, C2Lmr4, C2Lmr5},                                                                    \
+   {C2Nmp0, C2Nmp1, C2Nmp2, C2Nmp3, C2Nmp4, C2Nmp5}}
 enum { C2T_RFP, C2T_FUT, C2T_LMR, C2T_NMP };
-static constexpr bool c2_tab_any(const int (&t)[4][8]) {
+static constexpr int NC2E = 6;
+static constexpr bool c2_tab_any(const int (&t)[4][NC2E]) {
   for (int i = 0; i < 4; i++)
-    for (int e = 0; e < 8; e++)
+    for (int e = 0; e < NC2E; e++)
       if (t[i][e]) return true;
   return false;
 }
 #ifdef TRIUMV_RELEASE
-static constexpr int c2_tab[4][8] = C2_TAB_LIST;
+static constexpr int c2_tab[4][NC2E] = C2_TAB_LIST;
 static constexpr bool g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
 static constexpr bool g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
 #endif
@@ -218,20 +220,15 @@ static void c2_eval_push() {
   const int exp_scale[6] = {C2EvalExp0, C2EvalExp1, C2EvalExp2, C2EvalExp3, C2EvalExp4, C2EvalExp5};
   nn_set_c2_eval(conv, exp_scale);
 }
-// Offsets per cell (expert of the side to move x pawn-structure class, 24 cells; 01_params.inc) for reverse futility,
-// quiet futility, LMR, null move, razoring, ProbCut and move count, added on top of the per-band tables where those
-// rules read them. All offsets 0 = the identical tree, and any offset not 0 turns the cell on (g_cell_on: the node
-// computes its cell). Dev: rebuilt at every setoption.
+// Offsets per cell (expert of the side to move x pawn-structure class, 24 cells; 01_params.inc) for quiet futility,
+// null move, razoring, ProbCut and move count, added on top of the per-band tables where those rules read them. All
+// offsets 0 = the identical tree, and any offset not 0 turns the cell on (g_cell_on: the node computes its cell). Dev:
+// rebuilt at every setoption. (16/12/2026) The reverse-futility and LMR families removed: their tests lost or showed no
+// positive value.
 #define CELL_LIST                                                                                                       \
-  {{CellRfp00, CellRfp01, CellRfp02, CellRfp03, CellRfp10, CellRfp11, CellRfp12, CellRfp13,                           \
-    CellRfp20, CellRfp21, CellRfp22, CellRfp23, CellRfp30, CellRfp31, CellRfp32, CellRfp33,                           \
-    CellRfp40, CellRfp41, CellRfp42, CellRfp43, CellRfp50, CellRfp51, CellRfp52, CellRfp53},                          \
-   {CellFut00, CellFut01, CellFut02, CellFut03, CellFut10, CellFut11, CellFut12, CellFut13,                           \
+  {{CellFut00, CellFut01, CellFut02, CellFut03, CellFut10, CellFut11, CellFut12, CellFut13,                           \
     CellFut20, CellFut21, CellFut22, CellFut23, CellFut30, CellFut31, CellFut32, CellFut33,                           \
     CellFut40, CellFut41, CellFut42, CellFut43, CellFut50, CellFut51, CellFut52, CellFut53},                          \
-   {CellLmr00, CellLmr01, CellLmr02, CellLmr03, CellLmr10, CellLmr11, CellLmr12, CellLmr13,                           \
-    CellLmr20, CellLmr21, CellLmr22, CellLmr23, CellLmr30, CellLmr31, CellLmr32, CellLmr33,                           \
-    CellLmr40, CellLmr41, CellLmr42, CellLmr43, CellLmr50, CellLmr51, CellLmr52, CellLmr53},                          \
    {CellNmp00, CellNmp01, CellNmp02, CellNmp03, CellNmp10, CellNmp11, CellNmp12, CellNmp13,                           \
     CellNmp20, CellNmp21, CellNmp22, CellNmp23, CellNmp30, CellNmp31, CellNmp32, CellNmp33,                           \
     CellNmp40, CellNmp41, CellNmp42, CellNmp43, CellNmp50, CellNmp51, CellNmp52, CellNmp53},                          \
@@ -244,22 +241,22 @@ static void c2_eval_push() {
    {CellLmp00, CellLmp01, CellLmp02, CellLmp03, CellLmp10, CellLmp11, CellLmp12, CellLmp13,                           \
     CellLmp20, CellLmp21, CellLmp22, CellLmp23, CellLmp30, CellLmp31, CellLmp32, CellLmp33,                           \
     CellLmp40, CellLmp41, CellLmp42, CellLmp43, CellLmp50, CellLmp51, CellLmp52, CellLmp53}}
-enum { CELL_RFP, CELL_FUT, CELL_LMR, CELL_NMP, CELL_RAZ, CELL_PCUT, CELL_LMP };
+enum { CELL_FUT, CELL_NMP, CELL_RAZ, CELL_PCUT, CELL_LMP, NCELLFAM };
 static constexpr int NCELLS = 24;   // 6 experts x 4 pawn classes (the loader keeps every expert below 6)
-static constexpr bool cell_tab_any(const int (&t)[7][NCELLS]) {
-  for (int i = 0; i < 7; i++)
+static constexpr bool cell_tab_any(const int (&t)[NCELLFAM][NCELLS]) {
+  for (int i = 0; i < NCELLFAM; i++)
     for (int c = 0; c < NCELLS; c++)
       if (t[i][c]) return true;
   return false;
 }
 #ifdef TRIUMV_RELEASE
-static constexpr int cell_tab[7][NCELLS] = CELL_LIST;
+static constexpr int cell_tab[NCELLFAM][NCELLS] = CELL_LIST;
 static constexpr bool g_cell_on = cell_tab_any(cell_tab);
 #else
-static int cell_tab[7][NCELLS];
+static int cell_tab[NCELLFAM][NCELLS];
 static bool g_cell_on = false;
 static void cells_refresh() {
-  const int t[7][NCELLS] = CELL_LIST;
+  const int t[NCELLFAM][NCELLS] = CELL_LIST;
   std::memcpy(cell_tab, t, sizeof(cell_tab));
   g_cell_on = cell_tab_any(cell_tab);
 }
@@ -268,10 +265,10 @@ static void cells_refresh() {
 // n.cell is computed only when an offset is set; otherwise it is 0 and every entry is 0 as well
 static inline int cell_off(int fam, const NodeState &n) { return g_cell_on ? cell_tab[fam][n.cell] : 0; }
 #ifndef TRIUMV_RELEASE
-static int  c2_tab[4][8];
+static int  c2_tab[4][NC2E];
 static bool g_c2_node = false, g_c2_red = false;
 static void c2_tables_refresh() {
-  const int t[4][8] = C2_TAB_LIST;
+  const int t[4][NC2E] = C2_TAB_LIST;
   std::memcpy(c2_tab, t, sizeof(c2_tab));
   g_c2_node = c2_tab_any(c2_tab) || C2AsymRfp || C2AsymLmr;
   g_c2_red = C2SwitchRed || C2ConvRed || PkRed || PkVol || C2AsymLmr;
@@ -445,7 +442,7 @@ static inline int red_entry_v80(const ThreadData &td, const NodeFrame *f, const 
     r = gd_style == 1 ? r * 97 / 100 : gd_style == 2 ? r * 103 / 100 : r;
   if (f->tt_pv)
     r += LmrTtPvAdd;
-  return r + by_expert(n.expert, LmrExp0, LmrExp1, LmrExp2, LmrExp3) + cell_off(CELL_LMR, n);
+  return r + by_expert(n.expert, LmrExp0, LmrExp1, LmrExp2, LmrExp3);
 }
 
 static inline int red_final_v80(const ThreadData &td, const NodeFrame *f, const NodeState &n, int m, int r, bool tact,
@@ -921,7 +918,7 @@ static TRIUMV_SEARCH_CC int reverse_futility(ThreadData &td, NodeFrame *f, NodeS
   if (AN && td.gd_rfp_pct != 100)
     mult = mult * td.gd_rfp_pct / 100;
   mult -= RfpNoTTHit * !f->tt_hit;
-  mult += by_expert(n.expert, RfpExp0, RfpExp1, RfpExp2, RfpExp3) + cell_off(CELL_RFP, n);
+  mult += by_expert(n.expert, RfpExp0, RfpExp1, RfpExp2, RfpExp3);
   if (g_c2_node)   // C2 idea 1 (21/10/2026, agent A): the multiplier per Consilium Plebis expert. OFF by default; SPRT pending
     mult += c2_tab[C2T_RFP][n.c2e];
   const int lean = RfpImproving * n.improving + RfpOppWorse * n.opp_worse;   // the node's trend, per 1024 of mult
@@ -2393,12 +2390,6 @@ static TRIUMV_SEARCH_CC int explore(ThreadData &td, NodeFrame *f, int alpha, int
     f->settle = 0;
     f->settle_path = f[-1].settle_path + f[-1].settle;
   }
-  // Expert holds (25/10/2026, 01_params.inc, off): the children of a shallow node (C2HoldDepth) keep this node's
-  // experts (step_in passes the flag to the make).
-  // (25/11/2026) Read by step_in only while a hold lever is on (12_quiesce.inc).
-  if (C2HoldDepth || C2HoldQs)
-    f->nn_hold = (unsigned char)(C2HoldDepth && n.depth <= C2HoldDepth);
-
   int v = node_open(td, f, n);
   if (v != NO_VALUE) return v;
   n.crystal = AN && crystal_node(td, f);   // after node_open, which decides follow_pv

@@ -62,7 +62,6 @@ struct alignas(64) NodeFrame {
     unsigned char c2pair;         // C2SameRegImp: Consilium Plebis experts of this node (White | Black << 4)
     unsigned char settle;         // C2SettleHorizon: the move searched from this frame got the settling ply
     unsigned char settle_path;    // C2SettleHorizon: settling plies along the line up to this node
-    unsigned char nn_hold;        // C2HoldDepth / C2HoldQs: the children of this node keep its experts (06_nndirty.inc)
 };
 static_assert(sizeof(NodeFrame) == 64, "NodeFrame: one cache line");
 
@@ -107,8 +106,8 @@ extern SearchLimits g_limits;
 constexpr int FRAME_OFFSET = 7;   // frame[FRAME_OFFSET] is the root; 7 sentinel frames before it
 
 // alignas(128) (03/11/2026, speed at several threads, same tree): the ThreadData of the threads lie one after the other
-// in ThreadDataVec, and without it the last line of one (nnstack, read at every make and unmake; nn_hold, written at
-// every make) was the first line of the next (thread_id and the bitboards, written at every move): every move of a
+// in ThreadDataVec, and without it the last line of one (nnstack, read at every make and unmake; then also nn_hold,
+// removed 16/12/2026) was the first line of the next (thread_id and the bitboards, written at every move): every move of a
 // thread invalidated a line of its neighbour. Sampling at 8 threads on 8 cores of one socket against 1 thread (same
 // binary, xperf 03/11/2026): the make's stack push 25x and the unmake's pop 12x more cycles per node. 128 and not 64:
 // the spatial prefetcher of Intel cores fetches lines in pairs. Xeon, 5 positions x 10 s: nps +7.1% at 8 threads and
@@ -202,10 +201,6 @@ struct alignas(128) ThreadData {
     // Rete incrementale
     void* nnpos = nullptr;
     NnStack* nnstack = nullptr;   // stack of the dirty entries of the nnpos handle: written by make and unmake (06_nndirty.inc)
-    // Expert holds (25/10/2026, 06_nndirty.inc): the frame's nn_hold for the make in progress (step_in sets it and
-    // clears it after the make, so the makes outside the search see 0). The root's experts of C2HoldRoot went with it
-    // on 27/10/2026.
-    unsigned char nn_hold = 0;
 
     U64 repetition_table[2048];
 

@@ -367,31 +367,9 @@
   /*  experts); 1: they vote like the others.                                                                      */ \
   P(SmpRouteShift, 0, -2, 2)                                                                              \
   P(SmpRouteVote, 0, 0, 1)                                                                                \
-  /* Expert holds (25/10/2026; Consilium Plebis builds only; all OFF, to be tested on a late export at time control, */ \
-  /*  since the gain is speed and the price is accuracy). A child keeps an expert instead of the one its material    */ \
-  /*  calls for, so the accumulator is updated instead of refreshed. The experts are numbered by material class, so */ \
-  /*  "within N" means at most N classes away (1 = adjacent experts).                                               */ \
-  /*  C2HoldDepth  (idea of Probably James, Discord 24/10/2026) no expert change below a node of depth <=          */ \
-  /*               C2HoldDepth, nor in quiescence: the child keeps its parent's experts while the true one is within */ \
-  /*               C2HoldDist                                                                                        */ \
-  /*  C2HoldQs     (author, 25/10/2026) only inside quiescence: a capture made from a quiescence node keeps the      */ \
-  /*               parent's experts while the true one is within C2HoldDist; the main search is untouched            */ \
-  /*  C2HoldDist   the distance allowed by C2HoldDepth and C2HoldQs (1 = adjacent experts, 7 = always)               */ \
-  /* With a hold on, nnueverify and the expert check of nnperft disagree with the board by design.                   */ \
-  /* REMOVED 27/10/2026 (author: closed, backup _backup/Triumviratus_8.1_pre_rimozione_hold_2026-10-27):             */ \
-  /*  C2HoldRoot (the root's experts kept while the true one is within N classes, the C2 form of ExpertFix):        */ \
-  /*  1 = -21.8 +- 1.9 / 32,420 g, 10+0.1, ep310 (25/10), H0.                                                       */ \
-  /*  C2HoldPv (the experts change only on PV nodes; same source as C2HoldDepth): 1 = -15.2 +- 11.3 / 918 g,          */ \
-  /*  10+0.1 noHT, ep486 + adopted margins (27/10), stopped. Holding the wrong expert after a capture on the non-PV   */ \
-  /*  nodes costs more than the refreshes saved (+6% nps).                                                           */ \
-  /* C2HoldDepth 4: -5.6 +- 8.0 / 1,750 g, 10+0.1, ep310 (25/10), stopped; ep486 + adopted margins (27/10): +0.35 */ \
-  /* +- 3.33 / 10,020 g, 10+0.1 noHT, stopped at 10k (+8.7 at 2,078 g faded; s0 -1.7, s1 +2.4). 6: -2% nps, not run */ \
-  /* 29/10/2026, final net, base 273963: speed -3.06% / -0.45% cycles per node (mg / eg); fixed 20k nodes -10.25    */ \
-  /* +- 8.60 / 2,068 g: the quality lost per node is far more than ~3% of speed can buy back. CLOSED NEGATIVE by the */ \
-  /* author, stays 0.                                                                                                */ \
-  P(C2HoldDepth, 0, 0, 16)                                                                                \
-  P(C2HoldQs, 0, 0, 1)                                                                                    \
-  P(C2HoldDist, 1, 1, 7)                                                                                  \
+  /* (Expert holds C2HoldDepth, C2HoldQs, C2HoldDist, 25/10/2026: a child kept its parent's experts so the            */ \
+  /* accumulator was updated instead of refreshed. Closed negative on 29/10/2026 (fixed 20k nodes -10.25 +- 8.60:  */ \
+  /* the quality lost per node is far more than the ~3% of speed buys back); retired on 16/12/2026, with nn_hold.)  */ \
   /* (PkStale, 27/10/2026, the author's idea of 25/10: at shallow nodes and in quiescence a pawn-king cache miss      */ \
   /* reused the outputs of the last lookup. Closed neutral on 29/10/2026, retired on 13/12/2026: with the PkGate the */ \
   /* subnetwork runs only in near-pawn endgames.)                                                                   */ \
@@ -1004,15 +982,16 @@
   /*  UNBAKED 29/10/2026 (author): the on/off SPRT (T6, final net, base 273963, 8+0.08 noHT) gave the margins ON     */ \
   /*  -6.49 +- 8.89 over 1,446 g (socket 1 clearly negative), so all back to 0; the 32 margins are re-tuned from 0    */ \
   /*  by an SPSA with ranges of both signs (backup _backup/Triumviratus_8.1_pre_margini_e567_zero_2026-10-29).       */ \
+  /*  16/12/2026: cut to the six experts of Lex Hortensia (0-5, as the cells; the slots 6 and 7 were never read).    */ \
   P(C2ExpSide, 0, 0, 1)                                                                                    \
   P(C2Rfp0, 0, -40, 40) P(C2Rfp1, 0, -40, 40) P(C2Rfp2, 0, -40, 40) P(C2Rfp3, 0, -40, 40)                  \
-  P(C2Rfp4, 0, -40, 40) P(C2Rfp5, 0, -40, 40) P(C2Rfp6, 0, -40, 40) P(C2Rfp7, 0, -40, 40)                    \
+  P(C2Rfp4, 0, -40, 40) P(C2Rfp5, 0, -40, 40)                                                              \
   P(C2Fut0, 0, -200, 200) P(C2Fut1, 0, -200, 200) P(C2Fut2, 0, -200, 200) P(C2Fut3, 0, -200, 200)          \
-  P(C2Fut4, 0, -200, 200) P(C2Fut5, 0, -200, 200) P(C2Fut6, 0, -200, 200) P(C2Fut7, 0, -200, 200)            \
+  P(C2Fut4, 0, -200, 200) P(C2Fut5, 0, -200, 200)                                                          \
   P(C2Lmr0, 0, -1536, 1536) P(C2Lmr1, 0, -1536, 1536) P(C2Lmr2, 0, -1536, 1536) P(C2Lmr3, 0, -1536, 1536)  \
-  P(C2Lmr4, 0, -1536, 1536) P(C2Lmr5, 0, -1536, 1536) P(C2Lmr6, 0, -1536, 1536) P(C2Lmr7, 0, -1536, 1536)    \
+  P(C2Lmr4, 0, -1536, 1536) P(C2Lmr5, 0, -1536, 1536)                                                      \
   P(C2Nmp0, 0, -200, 200) P(C2Nmp1, 0, -200, 200) P(C2Nmp2, 0, -200, 200) P(C2Nmp3, 0, -200, 200)          \
-  P(C2Nmp4, 0, -200, 200) P(C2Nmp5, 0, -200, 200) P(C2Nmp6, 0, -200, 200) P(C2Nmp7, 0, -200, 200)            \
+  P(C2Nmp4, 0, -200, 200) P(C2Nmp5, 0, -200, 200)                                                          \
   /*  2. Expert-switching captures (a capture or promotion after which the routing table gives another expert to    */ \
   /*     either perspective): ordering bonus in the main search, less reduction (1/1024 ply, positive = less, stops  */ \
   /*     at zero), and a wider futility margin for such captures in the quiescence (evaluation units).               */ \
@@ -1209,8 +1188,8 @@
   /*  pawn_class). With Lex Hortensia the expert of the side to move is set by the opponent's pieces: 0 none or a  */ \
   /*  lone minor, 1 a lone rook, 2 minors with at most one rook, 3 a lone queen, 4 two rooks or a rook with three  */ \
   /*  or four minors, 5 a queen with other pieces; 24 cells. Offsets per cell, Cell<family><e><p>, added to the    */ \
-  /*  piece-band tables: reverse futility (multiplier), quiet futility, LMR (/1024), null-move floor, razoring,    */ \
-  /*  ProbCut margin and move count (/1024). All 0 = the identical tree (the node does not compute its cell).      */ \
+  /*  piece-band tables: quiet futility, null-move floor, razoring, ProbCut margin and move count (/1024). All 0 =  */ \
+  /*  the identical tree (the node does not compute its cell).                                                    */ \
   /*  History: C2Regime (the per-band tables chosen by the expert alone, -5.0 +- 6.1 / 3,476 at 60k nodes) and     */ \
   /*  C2Cells (the same tables chosen by the cell through a map C2CellBand; with corrections keyed by cell         */ \
   /*  -21.3 +- 16.8 / 458; the slots alone were never measured) were closed on Consilium Plebis. On 14/12/2026 the */ \
@@ -1218,24 +1197,15 @@
   /*  to the six experts of Lex Hortensia (were 8). On 15/12/2026 the null-move floor +60 in the cells few pawns x */ \
   /*  experts 0-2 (CellNmp00/10/20; fewer null moves where zugzwang is likely) was adopted at +0.67 +- 1.42 over   */ \
   /*  16,492 games on 12-18 men endgames without adjudication, both sockets above 0: the node computes its cell.   */ \
-  P(CellRfp00, 0, -40, 40) P(CellRfp01, 0, -40, 40) P(CellRfp02, 0, -40, 40) P(CellRfp03, 0, -40, 40)                 \
-  P(CellRfp10, 0, -40, 40) P(CellRfp11, 0, -40, 40) P(CellRfp12, 0, -40, 40) P(CellRfp13, 0, -40, 40)                 \
-  P(CellRfp20, 0, -40, 40) P(CellRfp21, 0, -40, 40) P(CellRfp22, 0, -40, 40) P(CellRfp23, 0, -40, 40)                 \
-  P(CellRfp30, 0, -40, 40) P(CellRfp31, 0, -40, 40) P(CellRfp32, 0, -40, 40) P(CellRfp33, 0, -40, 40)                 \
-  P(CellRfp40, 0, -40, 40) P(CellRfp41, 0, -40, 40) P(CellRfp42, 0, -40, 40) P(CellRfp43, 0, -40, 40)                 \
-  P(CellRfp50, 0, -40, 40) P(CellRfp51, 0, -40, 40) P(CellRfp52, 0, -40, 40) P(CellRfp53, 0, -40, 40)                 \
+  /*  REMOVED 16/12/2026: CellRfp (a wider margin with a passed pawn, +10 in the cells x2: -0.95 +- 2.81 / 13,946,  */ \
+  /*  both sockets below 0) and CellLmr (-512 in endgames with few pawns: -0.92 +- 1.04 / 30,692, H0; +512 in      */ \
+  /*  closed positions: +0.49 +- 2.39 / 19,086, and -3.68 +- 3.07 / 11,986 together with CellPcut +40).             */ \
   P(CellFut00, 0, -200, 200) P(CellFut01, 0, -200, 200) P(CellFut02, 0, -200, 200) P(CellFut03, 0, -200, 200)         \
   P(CellFut10, 0, -200, 200) P(CellFut11, 0, -200, 200) P(CellFut12, 0, -200, 200) P(CellFut13, 0, -200, 200)         \
   P(CellFut20, 0, -200, 200) P(CellFut21, 0, -200, 200) P(CellFut22, 0, -200, 200) P(CellFut23, 0, -200, 200)         \
   P(CellFut30, 0, -200, 200) P(CellFut31, 0, -200, 200) P(CellFut32, 0, -200, 200) P(CellFut33, 0, -200, 200)         \
   P(CellFut40, 0, -200, 200) P(CellFut41, 0, -200, 200) P(CellFut42, 0, -200, 200) P(CellFut43, 0, -200, 200)         \
   P(CellFut50, 0, -200, 200) P(CellFut51, 0, -200, 200) P(CellFut52, 0, -200, 200) P(CellFut53, 0, -200, 200)         \
-  P(CellLmr00, 0, -1536, 1536) P(CellLmr01, 0, -1536, 1536) P(CellLmr02, 0, -1536, 1536) P(CellLmr03, 0, -1536, 1536) \
-  P(CellLmr10, 0, -1536, 1536) P(CellLmr11, 0, -1536, 1536) P(CellLmr12, 0, -1536, 1536) P(CellLmr13, 0, -1536, 1536) \
-  P(CellLmr20, 0, -1536, 1536) P(CellLmr21, 0, -1536, 1536) P(CellLmr22, 0, -1536, 1536) P(CellLmr23, 0, -1536, 1536) \
-  P(CellLmr30, 0, -1536, 1536) P(CellLmr31, 0, -1536, 1536) P(CellLmr32, 0, -1536, 1536) P(CellLmr33, 0, -1536, 1536) \
-  P(CellLmr40, 0, -1536, 1536) P(CellLmr41, 0, -1536, 1536) P(CellLmr42, 0, -1536, 1536) P(CellLmr43, 0, -1536, 1536) \
-  P(CellLmr50, 0, -1536, 1536) P(CellLmr51, 0, -1536, 1536) P(CellLmr52, 0, -1536, 1536) P(CellLmr53, 0, -1536, 1536) \
   P(CellNmp00, 60, -200, 200) P(CellNmp01, 0, -200, 200) P(CellNmp02, 0, -200, 200) P(CellNmp03, 0, -200, 200)        \
   P(CellNmp10, 60, -200, 200) P(CellNmp11, 0, -200, 200) P(CellNmp12, 0, -200, 200) P(CellNmp13, 0, -200, 200)        \
   P(CellNmp20, 60, -200, 200) P(CellNmp21, 0, -200, 200) P(CellNmp22, 0, -200, 200) P(CellNmp23, 0, -200, 200)        \
