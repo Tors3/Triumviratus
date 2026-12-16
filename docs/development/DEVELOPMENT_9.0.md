@@ -4,7 +4,8 @@
 
 # Triumviratus 9.0: development log
 
-**In progress.** Speed of 9.0 against 8.1 first; the rest of the 9.0 work follows here as it is measured
+**Closed on 16 December 2026.** Speed of 9.0 against 8.1, the search changes, the audit fixes and the release tests;
+the work that follows is in [DEVELOPMENT_9.1](DEVELOPMENT_9.1.md)
 
 **by Francesco Torsello**
 
@@ -17,7 +18,9 @@
 <div align="center">
 
 [Speed against 8.1](#1-speed-against-81) · [How it is measured](#11-how-it-is-measured) ·
-[Results](#12-results) · [Speed changes of 22 November](#13-speed-changes-of-22-november-2026)
+[Results](#12-results) · [Speed changes of 22 November](#13-speed-changes-of-22-november-2026) ·
+[Search changes](#2-search-changes) · [Audit fixes](#3-correctness-fixes-of-the-25-november-2026-audit) ·
+[Release](#4-release)
 
 </div>
 
@@ -300,6 +303,32 @@ larger one in closed positions and a wider reverse-futility margin with a passed
 higher null-move floor in endgames with few pawns, when the opponent holds at most minors and one rook, came out
 slightly above zero on both sockets of the endgame test and is adopted (`CellNmp00`, `CellNmp10`, `CellNmp20` at 60):
 fewer null moves where zugzwang is likely. The node now computes its cell. Bench 172532.
+
+Four more cell tests followed, each against all other offsets at 0. A larger futility margin and a razoring margin in
+endgames with few pawns were level, both on the endgame book; a larger ProbCut margin with a passed pawn on the board
+leaned slightly positive on both sockets without separating from zero. Played together with the closed-position
+reduction above, the ProbCut margin lost (−3.68 ± 3.07 over 11,986 games), so the small leans of the single tests were
+noise. The cells keep only the adopted null-move floor.
+
+The evaluation scales per expert (`C2EvalExp`) and the endgame-conversion terms were cut to the six experts of Lex
+Hortensia as well (`C2ConvExpMax` 5 = every expert); all of them are 0 by default, so the tree is unchanged (bench
+172532, analysis 399907). The conversion levers (`C2ConvRoot`, `C2ConvOrder`, `C2ConvRed`: a decision at the root,
+an ordering bonus and a smaller reduction for the moves that convert) were level together in self-play, as on
+Consilium Plebis, and an ordering bonus for captures that change the expert of either side (`C2SwitchOrder`) was level
+as well. Both stay off. The review of the remaining groups goes on with 9.1.
+
+## 4. Release
+
+The tests of 9.0 were closed on 16 December 2026. 9.0 is dev 2c3dce9 (the search of 79ca0cc with its version
+string), `bench` 172532. Against the official `Triumviratus_8.1_windows_universal.exe`, on the Xeon with the AVX-512
+build of the release chain (PGO recorded on that CPU), UHO 2024 openings with adjudication, one thread, Hash 64:
+
+| time control | games | Elo (9.0) |
+|---|---:|---:|
+| 20+0.2 | 4,090 | +14.45 ± 5.02 |
+| 60+0.6 | 1,380 | +13.60 ± 8.12 |
+
+At 60+0.6, 9.0 lost no opening pair (0 / 110 / 416 / 164 / 0).
 
 ## 3. Correctness fixes of the 25 November 2026 audit
 
