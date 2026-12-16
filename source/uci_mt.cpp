@@ -9,6 +9,7 @@
 
 #include "defs.h"
 #include "uci.h"
+#include <climits>
 #include <fstream>
 #include <string>
 #include <vector>
