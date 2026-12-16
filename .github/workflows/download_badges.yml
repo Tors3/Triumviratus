@@ -1,5 +1,5 @@
 # Download counts for the README badges (16/12/2026): the counts of every release, plus the last counts of the removed
-# pre-releases (.github/downloads_archived.json), written as shields.io endpoint files on the branch `badges`.
+# releases, written as shields.io endpoint files on the branch `badges`, one commit per change (the history of the counts).
 name: Download badges
 
 on:
@@ -15,18 +15,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Previous counts (the badges branch, history kept)
+        run: |
+          git fetch -q origin badges:badges
+          git worktree add -q out badges
       - name: Count
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/download_badges.py out
       - name: Publish on the badges branch
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           cd out
-          git init -q -b badges
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -q -m "Download counts"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" badges
+          git diff --cached --quiet || git commit -q -m "Download counts"
+          git push -q origin badges
