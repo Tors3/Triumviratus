@@ -54,9 +54,9 @@ has given you a good game, you can help it learn the next one. Every contributio
 
 ## Lex Hortensia, the network of 9.0
 
-The next network, **Lex Hortensia** (architecture `TRANN5`), is **trained and published**
-([network file](https://github.com/Tors3/Triumviratus-Networks/releases/tag/lex-hortensia), 24 November 2026). It is the
-default network of the `dev` branch, which will become Triumviratus 9.0. Its design comes from the lessons of
+**Lex Hortensia** (architecture `TRANN5`) is the network of Triumviratus 9.0
+([network file](https://github.com/Tors3/Triumviratus-Networks/releases/tag/lex-hortensia), 24 November 2026). Its
+design comes from the lessons of
 Consilium Plebis: offline studies of what its experts, PSQT and pawn blocks contribute, judged on game results, and
 speed measurements of the engine. It has **six experts per side with the queen as a boundary**, feature rows of
 exactly 1024 bytes with the PSQT in a 24 KB piece-square table, a pawn-king block active only in the pawn endgames,
@@ -230,7 +230,7 @@ downloads [`build/setup_toolchain.ps1`](build/setup_toolchain.ps1) and says how 
 the network (checked by SHA-256 and MD5), and builds with PGO every variant your CPU can run, each one verified by
 `bench`. The executables are in `%USERPROFILE%\Triumviratus_release\variants\`, and a zip of the same folder is left on
 the Desktop. `-Variants` with one or more names builds only those, and `-Ref <branch, tag or commit>` builds another
-version: `-Ref dev` builds the 9.0 development engine with Lex Hortensia. The seven variants:
+version: `-Ref dev` builds the development engine of 9.1. The seven variants:
 
 - `sse41`: x86-64 CPUs without AVX2;
 - `avx2-nopext`: AVX2 where PEXT is slow (AMD Zen 1 and Zen 2);

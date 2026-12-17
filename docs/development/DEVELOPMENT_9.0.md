@@ -5,7 +5,7 @@
 # Triumviratus 9.0: development log
 
 **Closed on 16 December 2026.** Speed of 9.0 against 8.1, the search changes, the audit fixes and the release tests;
-the work that follows is in [DEVELOPMENT_9.1](DEVELOPMENT_9.1.md)
+the work that follows is in [DEVELOPMENT_9.1](https://github.com/Tors3/Triumviratus/blob/dev/docs/development/DEVELOPMENT_9.1.md) (branch `dev`)
 
 **by Francesco Torsello**
 
