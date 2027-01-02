@@ -15,8 +15,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Network
-        run: curl -sSL -o source/nn-consilium-plebis.nnue https://github.com/Tors3/Triumviratus-Networks/releases/download/consilium-plebis/nn-consilium-plebis.nnue
+      - name: Network (the one of release.json, as the release workflows)
+        run: |
+          eval "$(python3 -c "import json; n = json.load(open('source/universal/release.json'))['network']; print('NET=%s URL=%s SHA=%s' % (n['file'], n['url'], n['sha256']))")"
+          curl -sSfL -o "source/$NET" "$URL"
+          echo "$SHA  source/$NET" | sha256sum -c -
       - name: Build
         run: make -C source -j4 all CXX=clang++ CC=clang EXTRACXXFLAGS="-DTRIUMV_RELEASE -DTRIUMV_OFFICIAL -ffp-contract=off"
       - name: Bench

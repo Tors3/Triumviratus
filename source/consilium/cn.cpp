@@ -3052,8 +3052,12 @@ CN_EVAL_CC Out evaluate(const Net& net, Handle& h, const Board& b, bool want_x1)
 #endif
             constexpr int KINGSTEP_MIN_PIECES = CN_KINGSTEP_MIN;
             if (refresh[p] && from[p] == top && top > 0 && (S.st[top - 1].computed[p] & 1)
-                && !(dpt.pc == KING + 6 * p && mirror_oth(dpt.from) != mirror_oth(dpt.to))
+                && !(dpt.pc == KING + 6 * p && (mirror_oth(dpt.from) != mirror_oth(dpt.to) || dpt.from == dpt.to))
                 && CN_POPCNT(b.occ[2]) >= KINGSTEP_MIN_PIECES) {
+                // (23/12/2026, fix) Not for a Chess960 castling that leaves the king on its square: the parent and the
+                // child then share one cache entry, and the step below, which updates the two at once, spoiled it
+                // (nnperft 3 on bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 0 9: 50 wrong
+                // evaluations with AVX2). Such a move takes the refresh.
                 // King step inside the same half, or a phase change, from a computed parent: no O recomputation.
                 std::uint64_t bbp[12], occp[3];
                 for (int pc = 0; pc < 12; pc++) bbp[pc] = b.bb[pc];

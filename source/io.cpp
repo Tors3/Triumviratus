@@ -268,7 +268,8 @@ void parse_fen(const char* fen)
         // Parse halfmove clock
         if (*fen >= '0' && *fen <= '9')
         {
-            fifty = atoi(fen);
+            const long n50 = strtol(fen, nullptr, 10);
+            fifty = n50 > 100 ? 100 : int(n50);   // from 100 on every value means the same; huge ones overflowed
             // Skip past the number
             while (*fen >= '0' && *fen <= '9') fen++;
         }
@@ -293,8 +294,10 @@ void parse_fen(const char* fen)
     //     (e.g. in the search in search/*.inc and in misc.cpp).
     // Here it is rejected and we go back to the starting position: the recursion ends
     // at once because start_position is valid by construction.
+    constexpr U64 back_ranks = 0xFF000000000000FFULL;   // a pawn there has no row in the network's pawn tables
     if (count_bits(bitboards[K]) != 1 || count_bits(bitboards[k]) != 1 ||
-        count_bits(occupancies[both]) > 32)
+        count_bits(occupancies[white]) > 16 || count_bits(occupancies[black]) > 16 ||
+        ((bitboards[P] | bitboards[p]) & back_ranks))
     {
         printf("info string FEN rifiutata (re mancante/duplicato o piu' di 32 pezzi): uso la posizione iniziale\n");
         fflush(stdout);
